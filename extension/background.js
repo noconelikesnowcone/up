@@ -1,5 +1,3 @@
-// Keeps one native-messaging port and writes the latest position list.
-
 let port = null
 let writing = false
 
@@ -38,7 +36,6 @@ async function readOpenTabs() {
       if (board && board.keep) continue
       if (board && board.open === false) away = true
     } catch (error) {
-      // The tab has no reader yet, or it was discarded.
     }
   }
   if (away) return { open: false, rows: [] }

@@ -6,7 +6,7 @@ The bar shows the first names of the top two people on the POSITION list. Click 
 
 The end time is formatted by `timeFormat` on the `giaodn.up` entry in `~/.config/omarchy/shell.json`. `HHmm` prints 1501. `HH:mm` prints 15:01. `h:mma` prints 3:01pm.
 
-The list is requested from Nextup once a minute. When a new person reaches the top, a short chime plays. Right-click the bar, press `m` in the panel, or click the panel's speaker button to mute it. Do Not Disturb keeps it quiet too. Click **Join** in the panel (or press `j`, or run `python3 poll.py --join`) to add the signed-in user to the position list; this release assumes no open activity needs to be closed first. Click **Leave** (or press `l`, or run `python3 poll.py --leave`) to leave as Off Shift. Chromium does not have to be open. The `extension/` directory and `host.py` are not part of the install.
+The list is requested from Nextup once a minute. When a new person reaches the top, a short chime plays. Right-click the bar, press `m` in the panel, or click the panel's speaker button to mute it. Do Not Disturb keeps it quiet too. Click **Join** in the panel (or press `j`, or run `python3 poll.py --join`) to add the signed-in user to the position list; this release assumes no open activity needs to be closed first. Click **Leave** (or press `l`, or run `python3 poll.py --leave`) to leave as Off Shift. How the Nextup calls behave is in [docs/nextup.md](docs/nextup.md). Chromium does not have to be open. The `extension/` directory and `host.py` are not part of the install.
 
 ## Install
 

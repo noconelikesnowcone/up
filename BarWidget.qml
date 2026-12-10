@@ -6,8 +6,6 @@ import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
-// Who is up on the Nextup position list. A local reader writes the list.
-// This widget only shows it.
 BarWidget {
   id: root
   moduleName: "giaodn.up"
@@ -128,7 +126,6 @@ BarWidget {
   readonly property bool showLeave: status === "up" && (canLeave || joined)
   readonly property bool canTriggerJoin: Model.joinAllowed(board, joining)
   readonly property bool canTriggerLeave: Model.leaveAllowed(board, leaving)
-  // shell.json timeFormat. HHmm prints 1501. HH:mm prints 15:01. h:mma prints 3:01pm.
   readonly property string timeFormat: {
     var value = settings ? settings.timeFormat : ""
     return value !== undefined && value !== null && String(value).length > 0 ? String(value) : "HHmm"

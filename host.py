@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Native messaging host. Writes the Nextup position list for the bar widget.
-
-The browser extension is the only caller. This process adds a timestamp and
-refuses oversized messages. It does not talk to Nextup itself.
-"""
 
 import json
 import os
