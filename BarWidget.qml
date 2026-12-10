@@ -14,27 +14,31 @@ BarWidget {
 
   property var board: ({ status: "offline", name: "", label: "", time: "", rows: [] })
 
-  readonly property string statePath: {
+  readonly property string stateBase: {
     var home = Quickshell.env("HOME")
     var stateHome = Quickshell.env("XDG_STATE_HOME")
-    var base = stateHome && stateHome.length > 0 ? stateHome : (home + "/.local/state")
-    return base + "/omarchy/giaodn.up.json"
+    return stateHome && stateHome.length > 0 ? stateHome : (home + "/.local/state")
   }
-
-  readonly property string quietPath: {
-    var home = Quickshell.env("HOME")
-    var stateHome = Quickshell.env("XDG_STATE_HOME")
-    var base = stateHome && stateHome.length > 0 ? stateHome : (home + "/.local/state")
-    return base + "/omarchy/notifications/quiet.json"
-  }
+  readonly property string stateDir: stateBase + "/omarchy/giaodn.up"
+  readonly property string statePath: stateBase + "/omarchy/giaodn.up.json"
+  readonly property string quietPath: stateBase + "/omarchy/notifications/quiet.json"
+  readonly property string mutePath: stateDir + "/mute.json"
   readonly property string rotationSound: fileUrlPath(Qt.resolvedUrl("rotation.wav"))
   property string lastTop: ""
+  property bool muted: false
+  property bool muteDirRequested: false
 
-  readonly property string codePath: {
-    var home = Quickshell.env("HOME")
-    var stateHome = Quickshell.env("XDG_STATE_HOME")
-    var base = stateHome && stateHome.length > 0 ? stateHome : (home + "/.local/state")
-    return base + "/omarchy/giaodn.up/code"
+  readonly property string codePath: stateDir + "/code"
+
+  function setMuted(value) {
+    var next = value === true
+    if (muted === next) return
+    muted = next
+    muteFile.setText(Model.serializeMute(next))
+  }
+
+  function toggleMute() {
+    setMuted(!muted)
   }
 
   function submitCode(code) {
@@ -69,6 +73,7 @@ BarWidget {
   readonly property string tip: {
     var pattern = timeFormat
     if (opened) return ""
+    var body = ""
     if (status === "up") {
       var lines = []
       for (var i = 0; i < rows.length; i++) {
@@ -77,15 +82,16 @@ BarWidget {
         if (when.length > 0) lines.push(strings.t("tooltip.upTime").arg(row.name).arg(when))
         else lines.push(strings.t("tooltip.up").arg(row.name))
       }
-      return lines.join("\n")
-    }
-    if (status === "empty") return strings.t("tooltip.nobody")
-    if (status === "locked") return strings.t("tooltip.locked")
-    if (status === "code") return strings.t("tooltip.code")
-    if (status === "signin") return strings.t("tooltip.signin")
-    if (status === "item") return strings.t("tooltip.item")
-    if (status === "away") return strings.t("tooltip.away")
-    return strings.t("tooltip.offline")
+      body = lines.join("\n")
+    } else if (status === "empty") body = strings.t("tooltip.nobody")
+    else if (status === "locked") body = strings.t("tooltip.locked")
+    else if (status === "code") body = strings.t("tooltip.code")
+    else if (status === "signin") body = strings.t("tooltip.signin")
+    else if (status === "item") body = strings.t("tooltip.item")
+    else if (status === "away") body = strings.t("tooltip.away")
+    else body = strings.t("tooltip.offline")
+    if (muted) return body + "\n" + strings.t("tooltip.muted")
+    return body
   }
 
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
@@ -116,7 +122,7 @@ BarWidget {
   }
 
   function playRotation() {
-    if (doNotDisturb() || !rotationSound) return
+    if (muted || doNotDisturb() || !rotationSound) return
     Util.execArgv([
       "paplay",
       "--client-name", "Up",
@@ -128,7 +134,7 @@ BarWidget {
   function refresh() {
     var next = Model.board(stateFile.text(), Date.now())
     var top = Model.topName(next)
-    if (Model.rotated(lastTop, top)) playRotation()
+    if (Model.shouldChime(lastTop, top, muted, doNotDisturb())) playRotation()
     if (top) lastTop = top
     board = next
   }
@@ -143,6 +149,31 @@ BarWidget {
   }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  Process {
+    id: muteDirProc
+    command: ["mkdir", "-p", "-m", "700", root.stateDir]
+    onExited: function(code) {
+      if (code === 0) muteFile.setText(Model.serializeMute(root.muted))
+    }
+  }
+
+  FileView {
+    id: muteFile
+    path: root.mutePath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.muted = Model.parseMute(text())
+    onLoadFailed: root.muted = false
+    onSaveFailed: {
+      if (!root.muteDirRequested) {
+        root.muteDirRequested = true
+        muteDirProc.running = true
+      }
+    }
+  }
 
   FileView {
     id: quietFile
@@ -197,7 +228,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "\u{f007}"
+    text: root.muted ? "\u{f075f}" : "\u{f007}"
     labelText: root.vertical ? "" : root.barLabel
     slotSize: root.vertical ? Style.bar.statusSlot : Style.bar.statusSlot + labelWidth.advanceWidth + Style.space(4)
     active: root.status === "up"
@@ -206,6 +237,7 @@ BarWidget {
 
     onPressed: function(b) {
       if (b === Qt.LeftButton && panelLoader.item) panelLoader.item.toggle()
+      else if (b === Qt.RightButton || b === Qt.MiddleButton) root.toggleMute()
     }
 
     TextMetrics {

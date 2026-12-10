@@ -62,6 +62,26 @@ function rotated(previousTop, nextTop) {
   return previousTop !== nextTop
 }
 
+function shouldChime(previousTop, nextTop, muted, dnd) {
+  if (muted === true || dnd === true) return false
+  return rotated(previousTop, nextTop)
+}
+
+function parseMute(text) {
+  var raw = String(text || "")
+  if (!raw || raw.length > 4096) return false
+  try {
+    var data = JSON.parse(raw)
+    return !!(data && data.muted === true)
+  } catch (e) {
+    return false
+  }
+}
+
+function serializeMute(muted) {
+  return JSON.stringify({ muted: muted === true }) + "\n"
+}
+
 function board(text, now) {
   var parsed
   try {
@@ -114,6 +134,9 @@ if (typeof module !== "undefined") {
     plain: plain,
     formatTime: formatTime,
     topName: topName,
-    rotated: rotated
+    rotated: rotated,
+    shouldChime: shouldChime,
+    parseMute: parseMute,
+    serializeMute: serializeMute
   }
 }

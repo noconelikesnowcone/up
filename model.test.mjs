@@ -60,6 +60,29 @@ test("a rotation is a new person at the top", () => {
   assert.equal(model.rotated(model.topName(alex), model.topName(model.board(fresh({ rows: [] }), now))), false)
 })
 
+test("muting or Do Not Disturb silences the rotation chime", () => {
+  const model = load()
+  assert.equal(model.shouldChime("Alex Kim", "Blair Chen", false, false), true)
+  assert.equal(model.shouldChime("Alex Kim", "Blair Chen", true, false), false)
+  assert.equal(model.shouldChime("Alex Kim", "Blair Chen", false, true), false)
+  assert.equal(model.shouldChime("Alex Kim", "Blair Chen", true, true), false)
+  assert.equal(model.shouldChime("Alex Kim", "Alex Kim", false, false), false)
+  assert.equal(model.shouldChime("", "Alex Kim", false, false), false)
+})
+
+test("mute state round-trips and ignores invalid input", () => {
+  const model = load()
+  assert.equal(model.parseMute(model.serializeMute(true)), true)
+  assert.equal(model.parseMute(model.serializeMute(false)), false)
+  assert.equal(model.parseMute('{"muted":true}'), true)
+  assert.equal(model.parseMute('{"muted":false}'), false)
+  assert.equal(model.parseMute('{"muted":"true"}'), false)
+  assert.equal(model.parseMute('{"muted":1}'), false)
+  assert.equal(model.parseMute(""), false)
+  assert.equal(model.parseMute("not json"), false)
+  assert.equal(model.parseMute(" ".repeat(5000)), false)
+})
+
 test("plain text drops markup, controls, and placeholders", () => {
   const model = load()
   const cleaned = model.plain(tracker + "\nAlex&amp; 100%")

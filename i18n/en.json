@@ -16,6 +16,7 @@
   "tooltip.item": "Add a 1Password login named Nextup",
   "tooltip.up": "%1",
   "tooltip.upTime": "%1 · %2",
+  "tooltip.muted": "Chime muted",
   "panel.offline": "The position list isn't available.",
   "panel.away": "The floor board is not on screen.",
   "panel.nobody": "Nobody is up.",
@@ -24,5 +25,8 @@
   "panel.codeHint": "Code",
   "panel.signin": "1Password's Nextup login was not accepted.",
   "panel.item": "Add a 1Password login named Nextup in your Personal vault. It needs a username and a password.",
-  "panel.fresh": "From Nextup, once a minute."
+  "panel.fresh": "From Nextup, once a minute.",
+  "panel.freshMuted": "From Nextup, once a minute. Chime muted.",
+  "panel.mute": "Mute chime",
+  "panel.unmute": "Unmute chime"
 }
