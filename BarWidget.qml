@@ -12,7 +12,16 @@ BarWidget {
   id: root
   moduleName: "giaodn.up"
 
-  property var board: ({ status: "offline", name: "", label: "", time: "", rows: [] })
+  property var board: ({
+    status: "offline",
+    name: "",
+    label: "",
+    time: "",
+    rows: [],
+    canJoin: false,
+    joined: false,
+    join: null
+  })
 
   readonly property string stateBase: {
     var home = Quickshell.env("HOME")
@@ -23,10 +32,15 @@ BarWidget {
   readonly property string statePath: stateBase + "/omarchy/giaodn.up.json"
   readonly property string quietPath: stateBase + "/omarchy/notifications/quiet.json"
   readonly property string mutePath: stateDir + "/mute.json"
+  readonly property string joinPath: stateDir + "/join"
   readonly property string rotationSound: fileUrlPath(Qt.resolvedUrl("rotation.wav"))
   property string lastTop: ""
   property bool muted: false
   property bool muteDirRequested: false
+  property bool joining: false
+  property string pendingJoinId: ""
+  property string joinError: ""
+  property bool joinDirRequested: false
 
   readonly property string codePath: stateDir + "/code"
 
@@ -41,6 +55,30 @@ BarWidget {
     setMuted(!muted)
   }
 
+  function joinErrorText(info) {
+    if (!info) return strings.t("panel.joinFailed")
+    if (info.message && info.message.length > 0) return info.message
+    if (info.status === "disallowed") return strings.t("panel.joinDisallowed")
+    if (info.status === "hold") return strings.t("panel.joinHold")
+    if (info.status === "locked") return strings.t("panel.locked")
+    if (info.status === "code") return strings.t("panel.code")
+    if (info.status === "signin") return strings.t("panel.signin")
+    if (info.status === "item") return strings.t("panel.item")
+    return strings.t("panel.joinFailed")
+  }
+
+  function requestJoin() {
+    if (!canTriggerJoin) return
+    var id = String(Date.now())
+    var body = Model.serializeJoinRequest(id)
+    if (!body) return
+    pendingJoinId = id
+    joining = true
+    joinError = ""
+    joinFile.setText(body)
+    joinTimeout.restart()
+  }
+
   function submitCode(code) {
     if (!code || code.length < 4 || code.length > 12) return
     for (var i = 0; i < code.length; i++) {
@@ -53,6 +91,10 @@ BarWidget {
 
   readonly property string status: board.status
   readonly property var rows: board.rows
+  readonly property bool canJoin: board.canJoin === true
+  readonly property bool joined: board.joined === true
+  readonly property bool showJoin: (status === "up" || status === "empty") && (canJoin || joined)
+  readonly property bool canTriggerJoin: Model.joinAllowed(board, joining)
   // shell.json timeFormat. HHmm prints 1501. HH:mm prints 15:01. h:mma prints 3:01pm.
   readonly property string timeFormat: {
     var value = settings ? settings.timeFormat : ""
@@ -136,6 +178,21 @@ BarWidget {
     var top = Model.topName(next)
     if (Model.shouldChime(lastTop, top, muted, doNotDisturb())) playRotation()
     if (top) lastTop = top
+    if (joining && pendingJoinId) {
+      if (next.join && next.join.id === pendingJoinId) {
+        joining = false
+        pendingJoinId = ""
+        joinTimeout.stop()
+        joinError = next.join.ok ? "" : joinErrorText(next.join)
+      } else if (next.joined === true) {
+        joining = false
+        pendingJoinId = ""
+        joinTimeout.stop()
+        joinError = ""
+      }
+    } else if (next.joined === true) {
+      joinError = ""
+    }
     board = next
   }
 
@@ -180,6 +237,44 @@ BarWidget {
     path: root.quietPath
     watchChanges: true
     printErrors: false
+  }
+
+  Process {
+    id: joinDirProc
+    command: ["mkdir", "-p", "-m", "700", root.stateDir]
+    onExited: function(code) {
+      if (code === 0 && root.pendingJoinId) {
+        var body = Model.serializeJoinRequest(root.pendingJoinId)
+        if (body) joinFile.setText(body)
+      }
+    }
+  }
+
+  FileView {
+    id: joinFile
+    path: root.joinPath
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onSaveFailed: {
+      if (!root.joinDirRequested) {
+        root.joinDirRequested = true
+        joinDirProc.running = true
+      }
+    }
+  }
+
+  Timer {
+    id: joinTimeout
+    interval: 25000
+    repeat: false
+    onTriggered: {
+      if (root.joining) {
+        root.joining = false
+        root.pendingJoinId = ""
+        root.joinError = strings.t("panel.joinTimeout")
+      }
+    }
   }
 
   FileView {

@@ -4,7 +4,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// The position queue. The first person is up. Nothing here changes Nextup.
+// The position queue. The first person is up.
 Panel {
   id: root
   moduleName: "giaodn.up"
@@ -15,10 +15,16 @@ Panel {
   readonly property var host: hostWidget
   readonly property var barIdentity: hostWidget || root
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string status: host ? host.status : "offline"
   readonly property bool muted: host ? host.muted === true : false
+  readonly property bool showJoin: host ? host.showJoin === true : false
+  readonly property bool canTriggerJoin: host ? host.canTriggerJoin === true : false
+  readonly property bool joining: host ? host.joining === true : false
+  readonly property bool joined: host ? host.joined === true : false
+  readonly property string joinError: host ? host.joinError : ""
   readonly property string detail: {
     if (status === "empty") return strings.t("panel.nobody")
     if (status === "locked") return strings.t("panel.locked")
@@ -32,6 +38,10 @@ Panel {
 
   function toggleMute() {
     if (host) host.toggleMute()
+  }
+
+  function requestJoin() {
+    if (host) host.requestJoin()
   }
 
   function submitCode() {
@@ -62,6 +72,7 @@ Panel {
       onCloseRequested: root.close()
       onTextKey: function(text) {
         if (text === "m" || text === "M") root.toggleMute()
+        else if (text === "j" || text === "J") root.requestJoin()
       }
 
       ColumnLayout {
@@ -94,6 +105,35 @@ Panel {
           wrapMode: Text.WordWrap
           text: root.detail
           color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Button {
+          id: joinButton
+          Layout.fillWidth: true
+          visible: root.showJoin
+          enabled: root.canTriggerJoin
+          opacity: root.canTriggerJoin ? 1.0 : 0.6
+          bordered: true
+          iconText: root.joining ? "\u{f0450}" : (root.joined ? "\u{f012c}" : "\u{f0014}")
+          iconSpinning: root.joining
+          text: root.joining
+            ? strings.t("panel.joining")
+            : (root.joined ? strings.t("panel.joined") : strings.t("panel.join"))
+          tooltipText: root.joined ? strings.t("panel.joinedHint") : strings.t("panel.joinHint")
+          foreground: root.joined || !root.canTriggerJoin ? root.dim : root.foreground
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          onClicked: root.requestJoin()
+        }
+
+        PlainText {
+          Layout.fillWidth: true
+          visible: root.joinError.length > 0
+          wrapMode: Text.WordWrap
+          text: root.joinError
+          color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
         }

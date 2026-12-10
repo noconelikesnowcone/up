@@ -45,8 +45,17 @@ function formatTime(value, pattern) {
   })
 }
 
-function blank(status) {
-  return { status: status, name: "", label: "", time: "", rows: [] }
+function blank(status, join, canJoin, joined) {
+  return {
+    status: status,
+    name: "",
+    label: "",
+    time: "",
+    rows: [],
+    canJoin: canJoin === true,
+    joined: joined === true,
+    join: join || null
+  }
 }
 
 function topName(view) {
@@ -82,6 +91,30 @@ function serializeMute(muted) {
   return JSON.stringify({ muted: muted === true }) + "\n"
 }
 
+function parseJoin(raw) {
+  if (!raw || typeof raw !== "object") return null
+  var id = plain(raw.id, 32)
+  if (!id) return null
+  return {
+    id: id,
+    ok: raw.ok === true,
+    status: plain(raw.status, 32),
+    message: plain(raw.message, 120)
+  }
+}
+
+function serializeJoinRequest(id) {
+  var token = plain(id, 32)
+  if (!token) return ""
+  return JSON.stringify({ id: token }) + "\n"
+}
+
+function joinAllowed(view, joining) {
+  if (!view || joining === true) return false
+  if (view.status !== "up" && view.status !== "empty") return false
+  return view.canJoin === true && view.joined !== true
+}
+
 function board(text, now) {
   var parsed
   try {
@@ -94,13 +127,16 @@ function board(text, now) {
   var clock = typeof now === "number" ? now : Date.now()
   if (!isFinite(updated) || updated > clock + 5000 || clock - updated > STALE_MS)
     return blank("offline")
+  var joinInfo = parseJoin(parsed.join)
   if (parsed.open !== true) {
     var reason = String(parsed.reason || "")
     if (reason === "locked" || reason === "code" || reason === "signin" || reason === "item")
-      return blank(reason)
-    return blank("away")
+      return blank(reason, joinInfo, false, false)
+    return blank("away", joinInfo, false, false)
   }
 
+  var canJoin = parsed.canJoin === true
+  var joined = parsed.joined === true
   var source = Array.isArray(parsed.rows) ? parsed.rows : []
   var rows = []
   for (var i = 0; i < source.length && rows.length < ROW_MAX; i++) {
@@ -110,7 +146,7 @@ function board(text, now) {
     if (!name) continue
     rows.push({ name: name, time: plain(row.time, TIME_MAX), point: row.point === true })
   }
-  if (!rows.length) return blank("empty")
+  if (!rows.length) return blank("empty", joinInfo, canJoin, joined)
   // The bar is short. It shows the given name of the first two people only.
   // The panel still lists every full name.
   var shown = []
@@ -123,7 +159,10 @@ function board(text, now) {
     name: rows[0].name,
     label: shown.join(" · "),
     time: rows[0].time,
-    rows: rows
+    rows: rows,
+    canJoin: canJoin,
+    joined: joined,
+    join: joinInfo
   }
 }
 
@@ -137,6 +176,8 @@ if (typeof module !== "undefined") {
     rotated: rotated,
     shouldChime: shouldChime,
     parseMute: parseMute,
-    serializeMute: serializeMute
+    serializeMute: serializeMute,
+    serializeJoinRequest: serializeJoinRequest,
+    joinAllowed: joinAllowed
   }
 }
