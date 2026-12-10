@@ -93,9 +93,14 @@ class PollTests(unittest.TestCase):
         <input id="txbDeviceType" value="2" />
         <input id="DeviceKey" value="DESK_KEY" />
         """
-        self_only = base + '<input id="IsAddSelfActive" value="True" /><input id="txbIsUserAddSelf" value="True" />'
+        self_only = (
+            base
+            + '<input id="IsAddSelfActive" value="True" /><input id="txbIsUserAddSelf" value="True" />'
+            + '<input id="IsRemoveSelfActive" value="True" /><input id="txbIsUserRemoveSelf" value="True" />'
+        )
         ctx = poll.board_context(self_only)
         self.assertTrue(ctx["canJoin"])
+        self.assertTrue(ctx["canLeave"])
         self.assertEqual(ctx["deviceKey"], "DESK_KEY")
         self.assertEqual(ctx["ruleDeviceTypeId"], "")
 
@@ -270,6 +275,7 @@ class PollTests(unittest.TestCase):
             "status": "refused",
             "message": "Store is closed",
         })
+        self.assertFalse(saved["canLeave"])
 
     def test_mobile_fallback_when_desktop_disables_self_add(self):
         home_html = (
@@ -293,6 +299,10 @@ class PollTests(unittest.TestCase):
         <input id="txbIsUserAddAll" value="False" />
         <input id="IsAddSelfActive" value="False" />
         <input id="txbIsUserAddSelf" value="True" />
+        <input id="IsRemoveActive" value="True" />
+        <input id="txbIsUserRemoveAll" value="False" />
+        <input id="IsRemoveSelfActive" value="False" />
+        <input id="txbIsUserRemoveSelf" value="True" />
         """
         mob_html = """
         <input id="UplistConfigId" value="42" />
@@ -307,6 +317,10 @@ class PollTests(unittest.TestCase):
         <input id="txbIsUserAddAll" value="False" />
         <input id="IsAddSelfActive" value="True" />
         <input id="txbIsUserAddSelf" value="True" />
+        <input id="IsRemoveActive" value="True" />
+        <input id="txbIsUserRemoveAll" value="False" />
+        <input id="IsRemoveSelfActive" value="True" />
+        <input id="txbIsUserRemoveSelf" value="True" />
         """
         open_list = json.dumps([{"PositionList": [{"PersonId": 10, "FriendlyName": "Blair Chen", "StatusId": 41}]}])
         dev_list_calls = 0
@@ -349,6 +363,7 @@ class PollTests(unittest.TestCase):
         self.assertEqual(posted[0]["deviceTypeId"], "3")
         self.assertEqual(posted[0]["deviceKey"], "MOB7-222222-1")
         self.assertTrue(ctx["canJoin"])
+        self.assertTrue(ctx["canLeave"])
         self.assertEqual(ctx["deviceTypeId"], "3")
 
     def test_mobile_fallback_keeps_desktop_context_when_mobile_unavailable(self):
@@ -376,6 +391,85 @@ class PollTests(unittest.TestCase):
         self.assertIsNotNone(ctx)
         self.assertFalse(ctx["canJoin"])
         self.assertEqual(ctx["deviceTypeId"], "2")
+
+    def test_leave_posts_off_shift_for_the_signed_in_row(self):
+        board_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="1" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Alex Kim" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="3" />
+        <input id="DeviceKey" value="MOB7-222222-1" />
+        <input id="IsRemoveSelfActive" value="True" />
+        <input id="txbIsUserRemoveSelf" value="True" />
+        <input id="ReturnGracePeriodTop" value="5" />
+        <input id="ReturnGracePeriodBottom" value="9" />
+        <input id="IsFinanceLink" value="True" />
+        """
+        open_list = json.dumps([{
+            "PositionList": [
+                {"PersonId": 10, "FriendlyName": "Blair Chen", "StatusId": 41, "PosRowVerString": "row-a"},
+                {"PersonId": 99, "FriendlyName": "Alex Kim", "StatusId": 41, "PosRowVerString": "row-b"},
+                {"PersonId": 20, "FriendlyName": "Casey Diaz", "StatusId": 41, "PosRowVerString": "row-c"},
+            ]
+        }])
+        posted = []
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if url.endswith("/Dv/RemoveRep"):
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, "true"
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            result = poll.leave_board(object())
+        self.assertEqual(result, {"ok": True, "status": "left", "message": ""})
+        self.assertEqual(posted[0]["personId"], "99")
+        self.assertEqual(posted[0]["statusId"], "15")
+        self.assertEqual(posted[0]["statusName"], "Off Shift")
+        self.assertEqual(posted[0]["position"], "1")
+        self.assertEqual(posted[0]["curStatusId"], "41")
+        self.assertEqual(posted[0]["rowVer"], "row-b")
+        self.assertEqual(posted[0]["topRepId"], "10")
+        self.assertEqual(posted[0]["nextRepId"], "20")
+        self.assertEqual(posted[0]["upListRepCount"], "2")
+        self.assertEqual(posted[0]["graceMin"], "9")
+        self.assertEqual(posted[0]["deviceTypeId"], "3")
+        self.assertEqual(posted[0]["isFinanceLink"], "true")
+
+        def already_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, json.dumps([{"PositionList": [
+                    {"PersonId": 10, "FriendlyName": "Blair Chen", "StatusId": 41}
+                ]}])
+            raise AssertionError("Should not remove someone who is not on the list: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=already_request):
+            already = poll.leave_board(object())
+        self.assertEqual(already, {"ok": True, "status": "already", "message": ""})
+
+        def stale_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if url.endswith("/Dv/RemoveRep"):
+                return url, 200, "98"
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=stale_request):
+            stale = poll.leave_board(object())
+        self.assertFalse(stale["ok"])
+        self.assertEqual(stale["status"], "refused")
+        self.assertIn("changed", stale["message"])
 
 
 if __name__ == "__main__":

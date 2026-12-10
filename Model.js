@@ -45,7 +45,7 @@ function formatTime(value, pattern) {
   })
 }
 
-function blank(status, join, canJoin, joined) {
+function blank(status, join, canJoin, joined, leave, canLeave) {
   return {
     status: status,
     name: "",
@@ -53,8 +53,10 @@ function blank(status, join, canJoin, joined) {
     time: "",
     rows: [],
     canJoin: canJoin === true,
+    canLeave: canLeave === true,
     joined: joined === true,
-    join: join || null
+    join: join || null,
+    leave: leave || null
   }
 }
 
@@ -115,6 +117,12 @@ function joinAllowed(view, joining) {
   return view.canJoin === true && view.joined !== true
 }
 
+function leaveAllowed(view, leaving) {
+  if (!view || leaving === true) return false
+  if (view.status !== "up") return false
+  return view.canLeave === true && view.joined === true
+}
+
 function board(text, now) {
   var parsed
   try {
@@ -128,14 +136,16 @@ function board(text, now) {
   if (!isFinite(updated) || updated > clock + 5000 || clock - updated > STALE_MS)
     return blank("offline")
   var joinInfo = parseJoin(parsed.join)
+  var leaveInfo = parseJoin(parsed.leave)
   if (parsed.open !== true) {
     var reason = String(parsed.reason || "")
     if (reason === "locked" || reason === "code" || reason === "signin" || reason === "item")
-      return blank(reason, joinInfo, false, false)
-    return blank("away", joinInfo, false, false)
+      return blank(reason, joinInfo, false, false, leaveInfo, false)
+    return blank("away", joinInfo, false, false, leaveInfo, false)
   }
 
   var canJoin = parsed.canJoin === true
+  var canLeave = parsed.canLeave === true
   var joined = parsed.joined === true
   var source = Array.isArray(parsed.rows) ? parsed.rows : []
   var rows = []
@@ -146,7 +156,7 @@ function board(text, now) {
     if (!name) continue
     rows.push({ name: name, time: plain(row.time, TIME_MAX), point: row.point === true })
   }
-  if (!rows.length) return blank("empty", joinInfo, canJoin, joined)
+  if (!rows.length) return blank("empty", joinInfo, canJoin, joined, leaveInfo, canLeave)
   // The bar is short. It shows the given name of the first two people only.
   // The panel still lists every full name.
   var shown = []
@@ -161,8 +171,10 @@ function board(text, now) {
     time: rows[0].time,
     rows: rows,
     canJoin: canJoin,
+    canLeave: canLeave,
     joined: joined,
-    join: joinInfo
+    join: joinInfo,
+    leave: leaveInfo
   }
 }
 
@@ -178,6 +190,7 @@ if (typeof module !== "undefined") {
     parseMute: parseMute,
     serializeMute: serializeMute,
     serializeJoinRequest: serializeJoinRequest,
-    joinAllowed: joinAllowed
+    joinAllowed: joinAllowed,
+    leaveAllowed: leaveAllowed
   }
 }

@@ -19,8 +19,10 @@ BarWidget {
     time: "",
     rows: [],
     canJoin: false,
+    canLeave: false,
     joined: false,
-    join: null
+    join: null,
+    leave: null
   })
 
   readonly property string stateBase: {
@@ -33,6 +35,7 @@ BarWidget {
   readonly property string quietPath: stateBase + "/omarchy/notifications/quiet.json"
   readonly property string mutePath: stateDir + "/mute.json"
   readonly property string joinPath: stateDir + "/join"
+  readonly property string leavePath: stateDir + "/leave"
   readonly property string rotationSound: fileUrlPath(Qt.resolvedUrl("rotation.wav"))
   property string lastTop: ""
   property bool muted: false
@@ -41,6 +44,10 @@ BarWidget {
   property string pendingJoinId: ""
   property string joinError: ""
   property bool joinDirRequested: false
+  property bool leaving: false
+  property string pendingLeaveId: ""
+  property string leaveError: ""
+  property bool leaveDirRequested: false
 
   readonly property string codePath: stateDir + "/code"
 
@@ -65,6 +72,29 @@ BarWidget {
     if (info.status === "signin") return strings.t("panel.signin")
     if (info.status === "item") return strings.t("panel.item")
     return strings.t("panel.joinFailed")
+  }
+
+  function leaveErrorText(info) {
+    if (!info) return strings.t("panel.leaveFailed")
+    if (info.message && info.message.length > 0) return info.message
+    if (info.status === "disallowed") return strings.t("panel.leaveDisallowed")
+    if (info.status === "locked") return strings.t("panel.locked")
+    if (info.status === "code") return strings.t("panel.code")
+    if (info.status === "signin") return strings.t("panel.signin")
+    if (info.status === "item") return strings.t("panel.item")
+    return strings.t("panel.leaveFailed")
+  }
+
+  function requestLeave() {
+    if (!canTriggerLeave) return
+    var id = String(Date.now())
+    var body = Model.serializeJoinRequest(id)
+    if (!body) return
+    pendingLeaveId = id
+    leaving = true
+    leaveError = ""
+    leaveFile.setText(body)
+    leaveTimeout.restart()
   }
 
   function requestJoin() {
@@ -92,9 +122,12 @@ BarWidget {
   readonly property string status: board.status
   readonly property var rows: board.rows
   readonly property bool canJoin: board.canJoin === true
+  readonly property bool canLeave: board.canLeave === true
   readonly property bool joined: board.joined === true
   readonly property bool showJoin: (status === "up" || status === "empty") && (canJoin || joined)
+  readonly property bool showLeave: status === "up" && (canLeave || joined)
   readonly property bool canTriggerJoin: Model.joinAllowed(board, joining)
+  readonly property bool canTriggerLeave: Model.leaveAllowed(board, leaving)
   // shell.json timeFormat. HHmm prints 1501. HH:mm prints 15:01. h:mma prints 3:01pm.
   readonly property string timeFormat: {
     var value = settings ? settings.timeFormat : ""
@@ -193,6 +226,21 @@ BarWidget {
     } else if (next.joined === true) {
       joinError = ""
     }
+    if (leaving && pendingLeaveId) {
+      if (next.leave && next.leave.id === pendingLeaveId) {
+        leaving = false
+        pendingLeaveId = ""
+        leaveTimeout.stop()
+        leaveError = next.leave.ok ? "" : leaveErrorText(next.leave)
+      } else if (next.status === "up" && next.joined !== true) {
+        leaving = false
+        pendingLeaveId = ""
+        leaveTimeout.stop()
+        leaveError = ""
+      }
+    } else if (next.joined !== true) {
+      leaveError = ""
+    }
     board = next
   }
 
@@ -246,6 +294,44 @@ BarWidget {
       if (code === 0 && root.pendingJoinId) {
         var body = Model.serializeJoinRequest(root.pendingJoinId)
         if (body) joinFile.setText(body)
+      }
+    }
+  }
+
+  Process {
+    id: leaveDirProc
+    command: ["mkdir", "-p", "-m", "700", root.stateDir]
+    onExited: function(code) {
+      if (code === 0 && root.pendingLeaveId) {
+        var body = Model.serializeJoinRequest(root.pendingLeaveId)
+        if (body) leaveFile.setText(body)
+      }
+    }
+  }
+
+  FileView {
+    id: leaveFile
+    path: root.leavePath
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onSaveFailed: {
+      if (!root.leaveDirRequested) {
+        root.leaveDirRequested = true
+        leaveDirProc.running = true
+      }
+    }
+  }
+
+  Timer {
+    id: leaveTimeout
+    interval: 25000
+    repeat: false
+    onTriggered: {
+      if (root.leaving) {
+        root.leaving = false
+        root.pendingLeaveId = ""
+        root.leaveError = strings.t("panel.leaveTimeout")
       }
     }
   }

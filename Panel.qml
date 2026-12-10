@@ -21,10 +21,14 @@ Panel {
   readonly property string status: host ? host.status : "offline"
   readonly property bool muted: host ? host.muted === true : false
   readonly property bool showJoin: host ? host.showJoin === true : false
+  readonly property bool showLeave: host ? host.showLeave === true : false
   readonly property bool canTriggerJoin: host ? host.canTriggerJoin === true : false
+  readonly property bool canTriggerLeave: host ? host.canTriggerLeave === true : false
   readonly property bool joining: host ? host.joining === true : false
+  readonly property bool leaving: host ? host.leaving === true : false
   readonly property bool joined: host ? host.joined === true : false
   readonly property string joinError: host ? host.joinError : ""
+  readonly property string leaveError: host ? host.leaveError : ""
   readonly property string detail: {
     if (status === "empty") return strings.t("panel.nobody")
     if (status === "locked") return strings.t("panel.locked")
@@ -42,6 +46,10 @@ Panel {
 
   function requestJoin() {
     if (host) host.requestJoin()
+  }
+
+  function requestLeave() {
+    if (host) host.requestLeave()
   }
 
   function submitCode() {
@@ -73,6 +81,7 @@ Panel {
       onTextKey: function(text) {
         if (text === "m" || text === "M") root.toggleMute()
         else if (text === "j" || text === "J") root.requestJoin()
+        else if (text === "l" || text === "L") root.requestLeave()
       }
 
       ColumnLayout {
@@ -128,11 +137,38 @@ Panel {
           onClicked: root.requestJoin()
         }
 
+        Button {
+          id: leaveButton
+          Layout.fillWidth: true
+          visible: root.showLeave
+          enabled: root.canTriggerLeave
+          opacity: root.canTriggerLeave ? 1.0 : 0.6
+          bordered: true
+          iconText: root.leaving ? "\u{f0450}" : "\u{f0208}"
+          iconSpinning: root.leaving
+          text: root.leaving ? strings.t("panel.leaving") : strings.t("panel.leave")
+          tooltipText: strings.t("panel.leaveHint")
+          foreground: root.canTriggerLeave ? root.foreground : root.dim
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          onClicked: root.requestLeave()
+        }
+
         PlainText {
           Layout.fillWidth: true
           visible: root.joinError.length > 0
           wrapMode: Text.WordWrap
           text: root.joinError
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        PlainText {
+          Layout.fillWidth: true
+          visible: root.leaveError.length > 0
+          wrapMode: Text.WordWrap
+          text: root.leaveError
           color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
