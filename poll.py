@@ -38,6 +38,7 @@ process.stdout.write(rows ? JSON.stringify(rows) : "null")
 """
 
 stop = False
+MOBILE_DEVICE_KEYS = {}
 
 
 class ReaderError(Exception):
@@ -527,17 +528,18 @@ def board_context(page, fallback_fields=None, device_key=""):
     view_raw = merged.get("ViewId") or "0"
     view_id = str(int(view_raw) if view_raw.lstrip("-").isdigit() else 0)
     device_type = (merged.get("txbDeviceType") or "2").strip() or "2"
-    person_id = (merged.get("txbAuthUserId") or "").strip()
+    person_id = (merged.get("txbAuthUserId") or merged.get("txbPersonId") or "").strip()
     add_device_key = (merged.get("txbAddDeviceKey") or "").strip()
     effective_device_key = add_device_key or (merged.get("DeviceKey") or device_key or "").strip()
     rule_device_type = "2" if add_device_key else ""
+    user_add_self = merged.get("txbIsUserAddSelf") == "True"
     perm_keys = ("IsAddActive", "txbIsUserAddAll", "IsAddSelfActive", "txbIsUserAddSelf")
     if not person_id:
         can_join = False
     elif any(key in merged for key in perm_keys):
         can_join = (
             (merged.get("IsAddActive") == "True" and merged.get("txbIsUserAddAll") == "True")
-            or (merged.get("IsAddSelfActive") == "True" and merged.get("txbIsUserAddSelf") == "True")
+            or (merged.get("IsAddSelfActive") == "True" and user_add_self)
         )
     else:
         can_join = True
@@ -569,7 +571,9 @@ def board_context(page, fallback_fields=None, device_key=""):
         "isGuestWaitQueue": "true" if merged.get("IsGuestWaitQueue") == "True" else "false",
         "isPaga": "true" if merged.get("IsPaga") == "True" else "false",
         "deviceKey": effective_device_key,
+        "parentDeviceKey": (merged.get("ParentDeviceKey") or "").strip(),
         "ruleDeviceTypeId": rule_device_type,
+        "userAddSelf": user_add_self,
         "canJoin": can_join,
     }
 
@@ -637,6 +641,83 @@ def choose_device(devices):
     return pool[0] if pool else None
 
 
+def fetch_mobile_device_key(opener, mob_parent, up_list_config_id):
+    query = urllib.parse.urlencode({"parentKey": mob_parent})
+    _final, status, body = request(
+        opener,
+        ORIGIN + "/Dv/GetDeviceList?" + query,
+        headers={
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "X-Requested-With": "XMLHttpRequest",
+        },
+    )
+    if still_login(body):
+        raise ReaderError("signin")
+    if status != 200:
+        return ""
+    try:
+        devices = parse_json_payload(body)
+    except (ValueError, json.JSONDecodeError):
+        return ""
+    if not isinstance(devices, list):
+        return ""
+    for item in devices:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("UpListConfigId") or "").strip() == str(up_list_config_id):
+            key = str(item.get("DeviceKey") or "").strip()
+            if key:
+                return key
+    return ""
+
+
+def find_mobile_board_context(opener, controller, desktop_context, fallback_fields=None):
+    if not desktop_context or desktop_context.get("canJoin") or not desktop_context.get("userAddSelf"):
+        return None
+    parent_key = str(desktop_context.get("parentDeviceKey") or "").strip()
+    if not parent_key.upper().startswith("DESK") or len(parent_key) <= 4:
+        return None
+    up_list_config_id = str(desktop_context.get("upListConfigId") or "").strip()
+    person_id = str(desktop_context.get("personId") or "").strip()
+    if not up_list_config_id or not person_id:
+        return None
+    mob_parent = "MOB" + parent_key[4:]
+    cache_key = (mob_parent, up_list_config_id)
+    mob_fallback = dict(fallback_fields or {})
+    for field_key, ctx_key in (
+        ("txbAuthUserId", "personId"),
+        ("txbAuthUserName", "authName"),
+        ("LocationId", "locationId"),
+        ("ServiceTypeCategoryId", "serviceTypeCategoryId"),
+        ("TimeOffset", "timeOffset"),
+    ):
+        if not mob_fallback.get(field_key) and desktop_context.get(ctx_key):
+            mob_fallback[field_key] = desktop_context[ctx_key]
+
+    for _attempt in range(2):
+        cached = MOBILE_DEVICE_KEYS.get(cache_key)
+        mob_key = cached or fetch_mobile_device_key(opener, mob_parent, up_list_config_id)
+        if not mob_key:
+            return None
+        MOBILE_DEVICE_KEYS[cache_key] = mob_key
+        query = urllib.parse.urlencode({
+            "deviceType": "3",
+            "deviceKey": mob_key,
+            "lst": up_list_config_id,
+            "p": person_id,
+        })
+        _final, _status, mob_board = request(opener, ORIGIN + "/" + controller + "?" + query)
+        if still_login(mob_board):
+            raise ReaderError("signin")
+        mob_ctx = board_context(mob_board, fallback_fields=mob_fallback, device_key=mob_key)
+        if mob_ctx:
+            return mob_ctx if mob_ctx.get("canJoin") else None
+        MOBILE_DEVICE_KEYS.pop(cache_key, None)
+        if not cached:
+            return None
+    return None
+
+
 def find_board_context(opener, landed=""):
     page = landed
     if not page or ("txbAccordion" not in parse_page(page).inputs and not board_context(page or "")):
@@ -645,6 +726,17 @@ def find_board_context(opener, landed=""):
         raise ReaderError("signin")
     context = board_context(page)
     if context:
+        if not context["canJoin"]:
+            try:
+                mobile_ctx = find_mobile_board_context(opener, "Dv", context)
+            except ReaderError as exc:
+                if exc.reason == "signin":
+                    raise
+                mobile_ctx = None
+            except OffHost:
+                mobile_ctx = None
+            if mobile_ctx:
+                return mobile_ctx
         return context
     fields = parse_page(page).inputs
     raw = fields.get("txbAccordion") or ""
@@ -668,10 +760,22 @@ def find_board_context(opener, landed=""):
         raise ReaderError("signin")
     fallback = {
         key: fields[key]
-        for key in ("txbAuthUserId", "txbAuthUserName")
+        for key in ("txbAuthUserId", "txbPersonId", "txbAuthUserName")
         if fields.get(key)
     }
-    return board_context(board, fallback_fields=fallback, device_key=device_key)
+    desktop_ctx = board_context(board, fallback_fields=fallback, device_key=device_key)
+    if desktop_ctx and not desktop_ctx["canJoin"]:
+        try:
+            mobile_ctx = find_mobile_board_context(opener, controller, desktop_ctx, fallback_fields=fallback)
+        except ReaderError as exc:
+            if exc.reason == "signin":
+                raise
+            mobile_ctx = None
+        except OffHost:
+            mobile_ctx = None
+        if mobile_ctx:
+            return mobile_ctx
+    return desktop_ctx
 
 
 def find_board(opener, landed=""):

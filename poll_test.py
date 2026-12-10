@@ -10,6 +10,9 @@ import poll
 
 
 class PollTests(unittest.TestCase):
+    def setUp(self):
+        poll.MOBILE_DEVICE_KEYS.clear()
+
     def test_verify_results(self):
         self.assertEqual(poll.classify_verify("false"), "code")
         self.assertEqual(poll.classify_verify('"false"'), "code")
@@ -267,6 +270,112 @@ class PollTests(unittest.TestCase):
             "status": "refused",
             "message": "Store is closed",
         })
+
+    def test_mobile_fallback_when_desktop_disables_self_add(self):
+        home_html = (
+            '<input id="txbAuthUserId" value="99" />'
+            '<input id="txbAuthUserName" value="Alex Kim" />'
+            '<input id="txbAccordion" value=\''
+            + json.dumps([{"DeviceTypeId": 2, "UpListConfigId": 42, "UpListName": "New", "DeviceKey": "DESK7-111111-1"}])
+            + "' />"
+        )
+        desk_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="2" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Alex Kim" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="2" />
+        <input id="DeviceKey" value="DESK7-111111-1" />
+        <input id="ParentDeviceKey" value="DESK7" />
+        <input id="IsAddActive" value="True" />
+        <input id="txbIsUserAddAll" value="False" />
+        <input id="IsAddSelfActive" value="False" />
+        <input id="txbIsUserAddSelf" value="True" />
+        """
+        mob_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="2" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Alex Kim" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="3" />
+        <input id="DeviceKey" value="MOB7-222222-1" />
+        <input id="IsAddActive" value="True" />
+        <input id="txbIsUserAddAll" value="False" />
+        <input id="IsAddSelfActive" value="True" />
+        <input id="txbIsUserAddSelf" value="True" />
+        """
+        open_list = json.dumps([{"PositionList": [{"PersonId": 10, "FriendlyName": "Blair Chen", "StatusId": 41}]}])
+        dev_list_calls = 0
+        posted = []
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            nonlocal dev_list_calls
+            if url.endswith("/"):
+                return url, 200, home_html
+            if "deviceType=2" in url:
+                return url, 200, desk_html
+            if "/Dv/GetDeviceList" in url:
+                dev_list_calls += 1
+                self.assertIn("parentKey=MOB7", url)
+                return url, 200, json.dumps([
+                    {"UpListConfigId": 43, "DeviceKey": "MOB7-222222-2"},
+                    {"UpListConfigId": 42, "DeviceKey": "MOB7-222222-1"},
+                ])
+            if "deviceType=3" in url:
+                self.assertIn("deviceKey=MOB7-222222-1", url)
+                self.assertIn("lst=42", url)
+                self.assertIn("p=99", url)
+                return url, 200, mob_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False, "IsCrmLock": False, "IsFinanceLock": False})
+            if url.endswith("/Dv/AddRep"):
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"Result": True, "Message": ""})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            result = poll.join_board(object())
+            # Second context lookup should reuse the cached mobile key without re-querying GetDeviceList.
+            ctx = poll.find_board_context(object())
+        self.assertEqual(result, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(dev_list_calls, 1)
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["deviceTypeId"], "3")
+        self.assertEqual(posted[0]["deviceKey"], "MOB7-222222-1")
+        self.assertTrue(ctx["canJoin"])
+        self.assertEqual(ctx["deviceTypeId"], "3")
+
+    def test_mobile_fallback_keeps_desktop_context_when_mobile_unavailable(self):
+        desk_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbDeviceType" value="2" />
+        <input id="DeviceKey" value="DESK7-111111-1" />
+        <input id="ParentDeviceKey" value="DESK7" />
+        <input id="IsAddActive" value="True" />
+        <input id="txbIsUserAddAll" value="False" />
+        <input id="IsAddSelfActive" value="False" />
+        <input id="txbIsUserAddSelf" value="True" />
+        """
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, desk_html
+            if "/Dv/GetDeviceList" in url:
+                return url, 200, "[]"
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            ctx = poll.find_board_context(object())
+        self.assertIsNotNone(ctx)
+        self.assertFalse(ctx["canJoin"])
+        self.assertEqual(ctx["deviceTypeId"], "2")
 
 
 if __name__ == "__main__":
