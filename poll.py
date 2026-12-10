@@ -104,6 +104,10 @@ def join_file():
     return os.path.join(state_dir(), "join")
 
 
+def leave_file():
+    return os.path.join(state_dir(), "leave")
+
+
 def board_file():
     return os.path.join(state_dir(), "board-path")
 
@@ -316,6 +320,38 @@ def take_join():
     return token
 
 
+def peek_leave():
+    try:
+        with open(leave_file(), encoding="utf-8") as handle:
+            raw = handle.read(256).strip()
+    except FileNotFoundError:
+        return ""
+    if not raw:
+        return ""
+    token = raw
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return ""
+        if not isinstance(parsed, dict):
+            return ""
+        value = parsed.get("id")
+        token = "" if value is None else str(value).strip()
+    if not token or len(token) > 32 or not all(ch.isalnum() or ch in "-_" for ch in token):
+        return ""
+    return token
+
+
+def take_leave():
+    token = peek_leave()
+    try:
+        os.remove(leave_file())
+    except FileNotFoundError:
+        pass
+    return token
+
+
 def sanitize_message(value, limit=120):
     if not isinstance(value, str):
         value = "" if value is None else str(value)
@@ -365,25 +401,37 @@ def public_rows(rows):
     return clean
 
 
-def save_state(open_board, rows, reason, can_join=False, joined=False, join_result=None):
+def action_result(result):
+    if not isinstance(result, dict):
+        return None
+    action_id = str(result.get("id") or "").strip()[:32]
+    status = str(result.get("status") or "").strip()[:32]
+    if not action_id:
+        return None
+    return {
+        "id": action_id,
+        "ok": result.get("ok") is True,
+        "status": status,
+        "message": sanitize_message(result.get("message") or ""),
+    }
+
+
+def save_state(open_board, rows, reason, can_join=False, can_leave=False, joined=False, join_result=None, leave_result=None):
     payload = {
         "updated": int(time.time() * 1000),
         "open": open_board is True,
         "reason": reason if reason in ("ok", "locked", "code", "signin", "item", "offline") else "offline",
         "rows": public_rows(rows) if open_board else [],
         "canJoin": (can_join is True) if open_board else False,
+        "canLeave": (can_leave is True) if open_board else False,
         "joined": (joined is True) if open_board else False,
     }
-    if isinstance(join_result, dict):
-        join_id = str(join_result.get("id") or "").strip()[:32]
-        status = str(join_result.get("status") or "").strip()[:32]
-        if join_id:
-            payload["join"] = {
-                "id": join_id,
-                "ok": join_result.get("ok") is True,
-                "status": status,
-                "message": sanitize_message(join_result.get("message") or ""),
-            }
+    recorded = action_result(join_result)
+    if recorded:
+        payload["join"] = recorded
+    recorded = action_result(leave_result)
+    if recorded:
+        payload["leave"] = recorded
     path = state_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temporary = path + ".tmp"
@@ -533,16 +581,27 @@ def board_context(page, fallback_fields=None, device_key=""):
     effective_device_key = add_device_key or (merged.get("DeviceKey") or device_key or "").strip()
     rule_device_type = "2" if add_device_key else ""
     user_add_self = merged.get("txbIsUserAddSelf") == "True"
-    perm_keys = ("IsAddActive", "txbIsUserAddAll", "IsAddSelfActive", "txbIsUserAddSelf")
+    user_remove_self = merged.get("txbIsUserRemoveSelf") == "True"
+    add_keys = ("IsAddActive", "txbIsUserAddAll", "IsAddSelfActive", "txbIsUserAddSelf")
+    remove_keys = ("IsRemoveActive", "txbIsUserRemoveAll", "IsRemoveSelfActive", "txbIsUserRemoveSelf")
     if not person_id:
         can_join = False
-    elif any(key in merged for key in perm_keys):
-        can_join = (
-            (merged.get("IsAddActive") == "True" and merged.get("txbIsUserAddAll") == "True")
-            or (merged.get("IsAddSelfActive") == "True" and user_add_self)
-        )
+        can_leave = False
     else:
-        can_join = True
+        if any(key in merged for key in add_keys):
+            can_join = (
+                (merged.get("IsAddActive") == "True" and merged.get("txbIsUserAddAll") == "True")
+                or (merged.get("IsAddSelfActive") == "True" and user_add_self)
+            )
+        else:
+            can_join = True
+        if any(key in merged for key in remove_keys):
+            can_leave = (
+                (merged.get("IsRemoveActive") == "True" and merged.get("txbIsUserRemoveAll") == "True")
+                or (merged.get("IsRemoveSelfActive") == "True" and user_remove_self)
+            )
+        else:
+            can_leave = True
     return {
         "query": {
             "upListConfigId": config,
@@ -570,11 +629,16 @@ def board_context(page, fallback_fields=None, device_key=""):
         "isJumpList": "true" if merged.get("IsJumpList") == "True" else "false",
         "isGuestWaitQueue": "true" if merged.get("IsGuestWaitQueue") == "True" else "false",
         "isPaga": "true" if merged.get("IsPaga") == "True" else "false",
+        "isFinanceLink": "true" if merged.get("IsFinanceLink") == "True" else "false",
+        "graceTop": (merged.get("ReturnGracePeriodTop") or "0").strip() or "0",
+        "graceBottom": (merged.get("ReturnGracePeriodBottom") or "0").strip() or "0",
         "deviceKey": effective_device_key,
         "parentDeviceKey": (merged.get("ParentDeviceKey") or "").strip(),
         "ruleDeviceTypeId": rule_device_type,
         "userAddSelf": user_add_self,
+        "userRemoveSelf": user_remove_self,
         "canJoin": can_join,
+        "canLeave": can_leave,
     }
 
 
@@ -672,7 +736,9 @@ def fetch_mobile_device_key(opener, mob_parent, up_list_config_id):
 
 
 def find_mobile_board_context(opener, controller, desktop_context, fallback_fields=None):
-    if not desktop_context or desktop_context.get("canJoin") or not desktop_context.get("userAddSelf"):
+    needs_self_add = not desktop_context.get("canJoin") and desktop_context.get("userAddSelf")
+    needs_self_remove = not desktop_context.get("canLeave") and desktop_context.get("userRemoveSelf")
+    if not desktop_context or not (needs_self_add or needs_self_remove):
         return None
     parent_key = str(desktop_context.get("parentDeviceKey") or "").strip()
     if not parent_key.upper().startswith("DESK") or len(parent_key) <= 4:
@@ -711,7 +777,11 @@ def find_mobile_board_context(opener, controller, desktop_context, fallback_fiel
             raise ReaderError("signin")
         mob_ctx = board_context(mob_board, fallback_fields=mob_fallback, device_key=mob_key)
         if mob_ctx:
-            return mob_ctx if mob_ctx.get("canJoin") else None
+            improved = (
+                (needs_self_add and mob_ctx.get("canJoin"))
+                or (needs_self_remove and mob_ctx.get("canLeave"))
+            )
+            return mob_ctx if improved else None
         MOBILE_DEVICE_KEYS.pop(cache_key, None)
         if not cached:
             return None
@@ -726,7 +796,7 @@ def find_board_context(opener, landed=""):
         raise ReaderError("signin")
     context = board_context(page)
     if context:
-        if not context["canJoin"]:
+        if not context["canJoin"] or not context["canLeave"]:
             try:
                 mobile_ctx = find_mobile_board_context(opener, "Dv", context)
             except ReaderError as exc:
@@ -764,7 +834,7 @@ def find_board_context(opener, landed=""):
         if fields.get(key)
     }
     desktop_ctx = board_context(board, fallback_fields=fallback, device_key=device_key)
-    if desktop_ctx and not desktop_ctx["canJoin"]:
+    if desktop_ctx and (not desktop_ctx["canJoin"] or not desktop_ctx["canLeave"]):
         try:
             mobile_ctx = find_mobile_board_context(opener, controller, desktop_ctx, fallback_fields=fallback)
         except ReaderError as exc:
@@ -781,6 +851,63 @@ def find_board_context(opener, landed=""):
 def find_board(opener, landed=""):
     context = find_board_context(opener, landed)
     return dict(context["query"]) if context else None
+
+
+OFF_SHIFT_STATUS = 15
+OFF_SHIFT_NAME = "Off Shift"
+
+
+def self_position(payload, auth_user_id="", shift_type_id="0"):
+    meta = position_meta(payload, auth_user_id, shift_type_id)
+    if not meta or not meta["joined"]:
+        return None
+    try:
+        data = parse_json_payload(payload)
+    except (ValueError, json.JSONDecodeError):
+        return None
+    board = data[0] if isinstance(data, list) and data else data
+    if not isinstance(board, dict):
+        return None
+    wanted = str(auth_user_id or "").strip()
+    visible = []
+    try:
+        shift = int(shift_type_id or 0)
+    except (TypeError, ValueError):
+        shift = 0
+    for row in board.get("PositionList") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            status = int(row.get("StatusId") or 0)
+        except (TypeError, ValueError):
+            status = 0
+        try:
+            leap = int(row.get("LeapFrogTypeId") or 0)
+        except (TypeError, ValueError):
+            leap = 0
+        marked = as_bool(row.get("IsBookMark"))
+        down_band = 10 < status < 21
+        special = (status in (43, 44) or marked) and leap > 0
+        if (down_band or special) and not (status in (43, 44) or marked or shift == 1):
+            continue
+        visible.append(row)
+    for index, row in enumerate(visible):
+        if str(row.get("PersonId") or "").strip() != wanted:
+            continue
+        try:
+            status = int(row.get("StatusId") or 0)
+        except (TypeError, ValueError):
+            status = 0
+        neighbors = [item for item in visible if item is not row]
+        return {
+            "position": index,
+            "statusId": status,
+            "rowVer": str(row.get("PosRowVerString") or "").strip(),
+            "topRepId": str(neighbors[0].get("PersonId") or "0") if neighbors else "0",
+            "nextRepId": str(neighbors[1].get("PersonId") or neighbors[0].get("PersonId") or "0") if neighbors else "0",
+            "upListRepCount": max(0, len(visible) - 1),
+        }
+    return None
 
 
 def position_meta(payload, auth_user_id="", shift_type_id="0"):
@@ -889,9 +1016,12 @@ def fetch_board_snapshot(opener, context=None):
         "context": ctx,
         "rows": rows,
         "canJoin": ctx.get("canJoin") is True,
+        "canLeave": ctx.get("canLeave") is True,
         "joined": meta["joined"],
         "isLeapFrogPresent": meta["isLeapFrogPresent"],
         "upListRepCount": meta["upListRepCount"],
+        "payload": body,
+        "shift": shift,
     }
 
 
@@ -1027,14 +1157,129 @@ def join_board(opener):
     return {"ok": False, "status": "refused", "message": message}
 
 
+def build_remove_payload(context, seat):
+    if not isinstance(context, dict) or not isinstance(seat, dict):
+        return None
+    required = ("upListConfigId", "personId", "locationId", "serviceTypeCategoryId", "timeOffset")
+    if any(not str(context.get(key) or "").strip() for key in required):
+        return None
+    device_type = str(context.get("deviceTypeId") or "2").strip() or "2"
+    auth_name = str(context.get("authName") or "").strip()
+    if not auth_name and device_type == "1":
+        auth_name = "Kiosk"
+    try:
+        position = int(seat.get("position") or 0)
+    except (TypeError, ValueError):
+        position = 0
+    grace = context.get("graceTop") if position == 0 else context.get("graceBottom")
+    try:
+        grace_min = str(int(grace or 0))
+    except (TypeError, ValueError):
+        grace_min = "0"
+    return {
+        "serviceTypeCategoryId": str(context["serviceTypeCategoryId"]).strip(),
+        "locationId": str(context["locationId"]).strip(),
+        "upListId": str(context["upListConfigId"]).strip(),
+        "personId": str(context["personId"]).strip(),
+        "statusId": str(OFF_SHIFT_STATUS),
+        "statusName": OFF_SHIFT_NAME,
+        "updatedBy": auth_name,
+        "timeOffset": str(context["timeOffset"]).strip(),
+        "upListRepCount": str(max(0, int(seat.get("upListRepCount") or 0))),
+        "prMin": "0",
+        "prSec": "0",
+        "graceMin": grace_min,
+        "position": str(position),
+        "curStatusId": str(seat.get("statusId") or "41"),
+        "opportunityTypeId": "0",
+        "deviceTypeId": device_type,
+        "currentUserId": str(context["personId"]).strip(),
+        "jumpFromListId": "0",
+        "topRepId": str(seat.get("topRepId") or "0"),
+        "nextRepId": str(seat.get("nextRepId") or "0"),
+        "rowVer": str(seat.get("rowVer") or ""),
+        "isBeta": str(context.get("isBeta") or "False").strip() or "False",
+        "isJumpList": str(context.get("isJumpList") or "false").strip() or "false",
+        "withCustomer": "false",
+        "isFinanceList": "false",
+        "isFinanceLink": str(context.get("isFinanceLink") or "false").strip() or "false",
+        "isLeapFrogPresent": "true" if seat.get("isLeapFrogPresent") else "false",
+        "advFinTypeId": str(context.get("advFinTypeId") or "0").strip() or "0",
+        "isPaga": str(context.get("isPaga") or "false").strip() or "false",
+    }
+
+
+def parse_remove_result(body):
+    text = (body or "").strip()
+    if text.startswith('"') and text.endswith('"'):
+        try:
+            text = json.loads(text)
+        except json.JSONDecodeError:
+            text = text.strip('"')
+    code = str(text).strip()
+    if code in ("97", "98", "99"):
+        return False, {
+            "97": "Rotation in progress. Please try again.",
+            "98": "This data has been changed by someone else.",
+            "99": "Getting most recent data.",
+        }[code]
+    if code.lower() in ("true", "1", ""):
+        return True, ""
+    return False, sanitize_message(code)
+
+
+def leave_board(opener):
+    context = find_board_context(opener)
+    if not context:
+        return {"ok": False, "status": "away", "message": ""}
+    if not context.get("canLeave"):
+        return {"ok": False, "status": "disallowed", "message": ""}
+    snapshot = fetch_board_snapshot(opener, context)
+    if not snapshot:
+        return {"ok": False, "status": "offline", "message": ""}
+    if not snapshot["joined"]:
+        return {"ok": True, "status": "already", "message": ""}
+    seat = self_position(
+        snapshot.get("payload") or "",
+        context.get("personId", ""),
+        snapshot.get("shift") or "0",
+    )
+    if not seat:
+        return {"ok": False, "status": "unavailable", "message": ""}
+    seat["isLeapFrogPresent"] = snapshot["isLeapFrogPresent"]
+    payload = build_remove_payload(context, seat)
+    if not payload:
+        return {"ok": False, "status": "unavailable", "message": ""}
+    body = urllib.parse.urlencode(payload).encode("utf-8")
+    _url, status, resp = request(
+        opener,
+        ORIGIN + "/Dv/RemoveRep",
+        data=body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "X-Requested-With": "XMLHttpRequest",
+        },
+        method="POST",
+    )
+    if still_login(resp):
+        raise ReaderError("signin")
+    if status != 200:
+        return {"ok": False, "status": "offline", "message": ""}
+    ok, message = parse_remove_result(resp)
+    if ok:
+        return {"ok": True, "status": "left", "message": message}
+    return {"ok": False, "status": "refused", "message": message}
+
+
 def has_auth(jar):
     return any(cookie.name == ".ASPXAUTH" and cookie.value for cookie in jar)
 
 
-def publish(opener, jar, join_result=None):
+def publish(opener, jar, join_result=None, leave_result=None):
     snapshot = fetch_board_snapshot(opener)
     if snapshot is None:
-        save_state(False, [], "offline", join_result=join_result)
+        save_state(False, [], "offline", join_result=join_result, leave_result=leave_result)
         print("offline", flush=True)
         return RETRY
     store_jar(jar)
@@ -1045,8 +1290,10 @@ def publish(opener, jar, join_result=None):
         snapshot["rows"],
         "ok",
         can_join=snapshot["canJoin"],
+        can_leave=snapshot["canLeave"],
         joined=snapshot["joined"],
         join_result=join_result,
+        leave_result=leave_result,
     )
     print("rows", len(snapshot["rows"]), flush=True)
     return INTERVAL
@@ -1059,11 +1306,19 @@ def join_and_publish(opener, jar, join_id):
     return publish(opener, jar, join_result=outcome)
 
 
-def finish_code(opener, jar, join_id=""):
+def leave_and_publish(opener, jar, leave_id):
+    outcome = leave_board(opener)
+    outcome["id"] = leave_id
+    print("leave", outcome["status"], flush=True)
+    return publish(opener, jar, leave_result=outcome)
+
+
+def finish_code(opener, jar, join_id="", leave_id=""):
     code = peek_code() or read_saved_code()
     if not code:
         join_result = {"id": join_id, "ok": False, "status": "code", "message": ""} if join_id else None
-        save_state(False, [], "code", join_result=join_result)
+        leave_result = {"id": leave_id, "ok": False, "status": "code", "message": ""} if leave_id else None
+        save_state(False, [], "code", join_result=join_result, leave_result=leave_result)
         print("code", flush=True)
         return RETRY
     user_refs, _password_refs, _code_refs = references()
@@ -1079,27 +1334,39 @@ def finish_code(opener, jar, join_id=""):
         write_note(phase_file(), "")
         cool_for(300)
         join_result = {"id": join_id, "ok": False, "status": "signin", "message": ""} if join_id else None
-        save_state(False, [], "signin", join_result=join_result)
+        leave_result = {"id": leave_id, "ok": False, "status": "signin", "message": ""} if leave_id else None
+        save_state(False, [], "signin", join_result=join_result, leave_result=leave_result)
         print("signin", flush=True)
         return 300
     if join_id:
         return join_and_publish(opener, jar, join_id)
+    if leave_id:
+        return leave_and_publish(opener, jar, leave_id)
     return publish(opener, jar)
+
+
+def pending_results(join_id, leave_id, status):
+    join_result = {"id": join_id, "ok": False, "status": status, "message": ""} if join_id else None
+    leave_result = {"id": leave_id, "ok": False, "status": status, "message": ""} if leave_id else None
+    return join_result, leave_result
 
 
 def cycle():
     jar = load_jar()
     opener = build_opener(jar)
     join_id = take_join()
+    leave_id = take_leave()
     if has_auth(jar):
         try:
             if join_id:
                 return join_and_publish(opener, jar, join_id)
+            if leave_id:
+                return leave_and_publish(opener, jar, leave_id)
             return publish(opener, jar)
         except ReaderError as exc:
             if exc.reason != "signin":
-                join_result = {"id": join_id, "ok": False, "status": exc.reason, "message": ""} if join_id else None
-                save_state(False, [], exc.reason, join_result=join_result)
+                join_result, leave_result = pending_results(join_id, leave_id, exc.reason)
+                save_state(False, [], exc.reason, join_result=join_result, leave_result=leave_result)
                 print(exc.reason, flush=True)
                 return RETRY
             try:
@@ -1109,31 +1376,34 @@ def cycle():
             jar = http.cookiejar.MozillaCookieJar(session_file())
             opener = build_opener(jar)
         except OffHost:
-            join_result = {"id": join_id, "ok": False, "status": "offline", "message": ""} if join_id else None
-            save_state(False, [], "offline", join_result=join_result)
+            join_result, leave_result = pending_results(join_id, leave_id, "offline")
+            save_state(False, [], "offline", join_result=join_result, leave_result=leave_result)
             print("offline", flush=True)
             return RETRY
     if read_note(phase_file()) == "code":
         try:
-            return finish_code(opener, jar, join_id=join_id)
+            return finish_code(opener, jar, join_id=join_id, leave_id=leave_id)
         except ReaderError as exc:
-            join_result = {"id": join_id, "ok": False, "status": exc.reason, "message": ""} if join_id else None
-            save_state(False, [], exc.reason, join_result=join_result)
+            join_result, leave_result = pending_results(join_id, leave_id, exc.reason)
+            save_state(False, [], exc.reason, join_result=join_result, leave_result=leave_result)
             print(exc.reason, flush=True)
             return 60 if exc.reason == "locked" else RETRY
         except OffHost:
-            join_result = {"id": join_id, "ok": False, "status": "offline", "message": ""} if join_id else None
-            save_state(False, [], "offline", join_result=join_result)
+            join_result, leave_result = pending_results(join_id, leave_id, "offline")
+            save_state(False, [], "offline", join_result=join_result, leave_result=leave_result)
             print("offline", flush=True)
             return RETRY
     if not cooled():
-        if join_id:
-            save_state(False, [], "signin", join_result={"id": join_id, "ok": False, "status": "signin", "message": ""})
+        if join_id or leave_id:
+            join_result, leave_result = pending_results(join_id, leave_id, "signin")
+            save_state(False, [], "signin", join_result=join_result, leave_result=leave_result)
         return 60
     try:
         sign_in(opener)
         if join_id:
             return join_and_publish(opener, jar, join_id)
+        if leave_id:
+            return leave_and_publish(opener, jar, leave_id)
         return publish(opener, jar)
     except ReaderError as exc:
         if exc.reason == "code":
@@ -1141,13 +1411,13 @@ def cycle():
         if exc.reason == "signin":
             cool_for(300)
         delay = 60 if exc.reason in ("locked", "item", "signin") else RETRY
-        join_result = {"id": join_id, "ok": False, "status": exc.reason, "message": ""} if join_id else None
-        save_state(False, [], exc.reason, join_result=join_result)
+        join_result, leave_result = pending_results(join_id, leave_id, exc.reason)
+        save_state(False, [], exc.reason, join_result=join_result, leave_result=leave_result)
         print(exc.reason, flush=True)
         return delay
     except OffHost:
-        join_result = {"id": join_id, "ok": False, "status": "offline", "message": ""} if join_id else None
-        save_state(False, [], "offline", join_result=join_result)
+        join_result, leave_result = pending_results(join_id, leave_id, "offline")
+        save_state(False, [], "offline", join_result=join_result, leave_result=leave_result)
         print("offline", flush=True)
         return RETRY
 
@@ -1155,7 +1425,7 @@ def cycle():
 def wait(seconds):
     end = time.monotonic() + seconds
     while not stop and time.monotonic() < end:
-        if peek_join():
+        if peek_join() or peek_leave():
             return False
         if read_note(phase_file()) == "code" and peek_code():
             return False
@@ -1163,15 +1433,16 @@ def wait(seconds):
     return stop
 
 
-def run_join_cli():
+def run_action_cli(action):
     state_dir()
     jar = load_jar()
     opener = build_opener(jar)
-    join_id = str(int(time.time() * 1000))
+    action_id = str(int(time.time() * 1000))
+    perform = join_board if action == "join" else leave_board
     try:
         if has_auth(jar):
             try:
-                outcome = join_board(opener)
+                outcome = perform(opener)
             except ReaderError as exc:
                 if exc.reason != "signin":
                     raise
@@ -1182,30 +1453,37 @@ def run_join_cli():
                 jar = http.cookiejar.MozillaCookieJar(session_file())
                 opener = build_opener(jar)
                 sign_in(opener)
-                outcome = join_board(opener)
+                outcome = perform(opener)
         else:
             sign_in(opener)
-            outcome = join_board(opener)
-        outcome["id"] = join_id
-        publish(opener, jar, join_result=outcome)
+            outcome = perform(opener)
+        outcome["id"] = action_id
+        recorded = {"join_result": outcome} if action == "join" else {"leave_result": outcome}
+        publish(opener, jar, **recorded)
         if outcome["ok"]:
             print(outcome["status"], flush=True)
             return 0
         print(outcome["message"] or outcome["status"], file=sys.stderr, flush=True)
         return 1
     except ReaderError as exc:
-        save_state(False, [], exc.reason, join_result={"id": join_id, "ok": False, "status": exc.reason, "message": ""})
+        recorded = {"id": action_id, "ok": False, "status": exc.reason, "message": ""}
+        fields = {"join_result": recorded} if action == "join" else {"leave_result": recorded}
+        save_state(False, [], exc.reason, **fields)
         print(exc.reason, file=sys.stderr, flush=True)
         return 1
     except OffHost:
-        save_state(False, [], "offline", join_result={"id": join_id, "ok": False, "status": "offline", "message": ""})
+        recorded = {"id": action_id, "ok": False, "status": "offline", "message": ""}
+        fields = {"join_result": recorded} if action == "join" else {"leave_result": recorded}
+        save_state(False, [], "offline", **fields)
         print("offline", file=sys.stderr, flush=True)
         return 1
 
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("--join", "join"):
-        sys.exit(run_join_cli())
+        sys.exit(run_action_cli("join"))
+    if len(sys.argv) > 1 and sys.argv[1] in ("--leave", "leave"):
+        sys.exit(run_action_cli("leave"))
 
     def handle(_signum, _frame):
         global stop

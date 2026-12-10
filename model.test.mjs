@@ -232,3 +232,38 @@ test("join result is sanitized and preserved on fresh non-open states", () => {
   assert.equal(model.serializeJoinRequest("98765"), '{"id":"98765"}\n')
   assert.equal(model.serializeJoinRequest(tracker), "")
 })
+
+test("leave is available only while the signed-in person is on an open list", () => {
+  const model = load()
+  const onList = model.board(fresh({
+    rows: [{ name: "Alex Kim", time: "15:01", point: true }],
+    canLeave: true,
+    joined: true
+  }), now)
+  assert.equal(onList.canLeave, true)
+  assert.equal(model.leaveAllowed(onList, false), true)
+  assert.equal(model.leaveAllowed(onList, true), false)
+
+  const away = model.board(fresh({
+    rows: [{ name: "Blair Chen", time: "", point: true }],
+    canLeave: true,
+    joined: false
+  }), now)
+  assert.equal(model.leaveAllowed(away, false), false)
+
+  const empty = model.board(fresh({ rows: [], canLeave: true, joined: false }), now)
+  assert.equal(model.leaveAllowed(empty, false), false)
+
+  const refused = model.board(fresh({
+    rows: [{ name: "Alex Kim", time: "15:01", point: true }],
+    canLeave: true,
+    joined: true,
+    leave: { id: "24680", ok: false, status: "refused", message: "Rotation in progress." }
+  }), now)
+  assert.deepEqual({ ...refused.leave }, {
+    id: "24680",
+    ok: false,
+    status: "refused",
+    message: "Rotation in progress."
+  })
+})
