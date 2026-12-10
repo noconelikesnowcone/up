@@ -183,3 +183,52 @@ test("a stale or broken reading is offline and drops the names", () => {
   assert.equal(model.board("not json", now).status, "offline")
   assert.equal(model.board("", now).status, "offline")
 })
+
+test("join eligibility works on open and empty boards and blocks while already joined or in flight", () => {
+  const model = load()
+  const emptyCanJoin = model.board(fresh({ rows: [], canJoin: true, joined: false }), now)
+  assert.equal(emptyCanJoin.status, "empty")
+  assert.equal(emptyCanJoin.canJoin, true)
+  assert.equal(emptyCanJoin.joined, false)
+  assert.equal(model.joinAllowed(emptyCanJoin, false), true)
+  assert.equal(model.joinAllowed(emptyCanJoin, true), false)
+
+  const alreadyJoined = model.board(fresh({
+    rows: [{ name: "Giao Nguyen", time: "15:01", point: true }],
+    canJoin: true,
+    joined: true
+  }), now)
+  assert.equal(model.joinAllowed(alreadyJoined, false), false)
+
+  const disallowed = model.board(fresh({
+    rows: [{ name: "Alex Kim", time: "15:01", point: true }],
+    canJoin: false,
+    joined: false
+  }), now)
+  assert.equal(model.joinAllowed(disallowed, false), false)
+
+  const offline = model.board("", now)
+  assert.equal(model.joinAllowed(offline, false), false)
+})
+
+test("join result is sanitized and preserved on fresh non-open states", () => {
+  const model = load()
+  const failed = model.board(JSON.stringify({
+    updated: now,
+    open: false,
+    reason: "locked",
+    join: { id: "12345", ok: false, status: "locked", message: tracker }
+  }), now)
+  assert.equal(failed.status, "locked")
+  assert.deepEqual({ ...failed.join }, { id: "12345", ok: false, status: "locked", message: "" })
+
+  const refused = model.board(fresh({
+    rows: [],
+    canJoin: true,
+    joined: false,
+    join: { id: "98765", ok: false, status: "refused", message: "Store is closed" }
+  }), now)
+  assert.deepEqual({ ...refused.join }, { id: "98765", ok: false, status: "refused", message: "Store is closed" })
+  assert.equal(model.serializeJoinRequest("98765"), '{"id":"98765"}\n')
+  assert.equal(model.serializeJoinRequest(tracker), "")
+})

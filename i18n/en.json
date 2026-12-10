@@ -28,5 +28,14 @@
   "panel.fresh": "From Nextup, once a minute.",
   "panel.freshMuted": "From Nextup, once a minute. Chime muted.",
   "panel.mute": "Mute chime",
-  "panel.unmute": "Unmute chime"
+  "panel.unmute": "Unmute chime",
+  "panel.join": "Join",
+  "panel.joining": "Joining...",
+  "panel.joined": "On list",
+  "panel.joinHint": "Add yourself to the Nextup position list (j)",
+  "panel.joinedHint": "You are already on the position list",
+  "panel.joinDisallowed": "Adding yourself is turned off for this device.",
+  "panel.joinHold": "You have a hold on Nextup.",
+  "panel.joinFailed": "Could not add you to the position list.",
+  "panel.joinTimeout": "Reader did not respond. Check giaodn-up.service."
 }

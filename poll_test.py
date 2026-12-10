@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import poll
 
@@ -77,6 +78,195 @@ class PollTests(unittest.TestCase):
         self.assertNotIn("Blair", packed)
         self.assertIn("Casey Diaz", packed)
         self.assertNotIn("Pat", packed)
+
+    def test_board_context_permissions_and_device_key_override(self):
+        base = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="1" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Alex Kim" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="2" />
+        <input id="DeviceKey" value="DESK_KEY" />
+        """
+        self_only = base + '<input id="IsAddSelfActive" value="True" /><input id="txbIsUserAddSelf" value="True" />'
+        ctx = poll.board_context(self_only)
+        self.assertTrue(ctx["canJoin"])
+        self.assertEqual(ctx["deviceKey"], "DESK_KEY")
+        self.assertEqual(ctx["ruleDeviceTypeId"], "")
+
+        disallowed = base + '<input id="IsAddSelfActive" value="False" /><input id="txbIsUserAddSelf" value="True" />'
+        self.assertFalse(poll.board_context(disallowed)["canJoin"])
+
+        ext_override = self_only + '<input id="txbAddDeviceKey" value="EXT_DESK_KEY" />'
+        ext_ctx = poll.board_context(ext_override)
+        self.assertEqual(ext_ctx["deviceKey"], "EXT_DESK_KEY")
+        self.assertEqual(ext_ctx["ruleDeviceTypeId"], "2")
+
+        # When permission flags are absent, fall back to server validation.
+        self.assertTrue(poll.board_context(base)["canJoin"])
+
+    def test_position_meta_detects_joined_and_leapfrog(self):
+        payload = json.dumps([{
+            "PositionList": [
+                {"PersonId": 10, "FriendlyName": "Alex Kim", "StatusId": 41, "LeapFrogTypeId": 1},
+                {"PersonId": 99, "FriendlyName": "Giao Nguyen", "StatusId": 12, "LeapFrogTypeId": 0},
+                {"PersonId": 20, "FriendlyName": "Blair Chen", "StatusId": 41, "LeapFrogTypeId": 0},
+            ]
+        }])
+        # Person 99 has down-band StatusId=12 without bookmark or shift=1, so not counted on Position list.
+        meta = poll.position_meta(payload, auth_user_id="99", shift_type_id="0")
+        self.assertFalse(meta["joined"])
+        self.assertTrue(meta["isLeapFrogPresent"])
+        self.assertEqual(meta["upListRepCount"], 2)
+
+        meta_on = poll.position_meta(payload, auth_user_id="20", shift_type_id="0")
+        self.assertTrue(meta_on["joined"])
+
+    def test_build_add_rep_payload_and_parse_result(self):
+        ctx = {
+            "upListConfigId": "42",
+            "personId": "99",
+            "authName": "Giao Nguyen",
+            "timeOffset": "-5",
+            "locationId": "7",
+            "serviceTypeCategoryId": "1",
+            "deviceTypeId": "2",
+            "advFinTypeId": "0",
+            "locGroupId": "3",
+            "isBeta": "False",
+            "isFinancePause": "false",
+            "isJumpList": "false",
+            "isGuestWaitQueue": "true",
+            "isPaga": "false",
+            "deviceKey": "DESK_KEY",
+            "ruleDeviceTypeId": "2",
+        }
+        payload = poll.build_add_rep_payload(ctx, up_list_rep_count=3, is_leap_frog_present=True)
+        self.assertEqual(payload["personId"], "99")
+        self.assertEqual(payload["upListConfigId"], "42")
+        self.assertEqual(payload["upListRepCount"], "3")
+        self.assertEqual(payload["isLeapFrogPresent"], "true")
+        self.assertEqual(payload["deviceKey"], "DESK_KEY")
+        self.assertEqual(payload["ruleDeviceTypeId"], "2")
+        self.assertEqual(payload["rowVer"], "")
+
+        self.assertEqual(poll.parse_add_rep_result('{"Result":true,"Message":""}'), (True, ""))
+        self.assertEqual(
+            poll.parse_add_rep_result('{"Result":false,"Message":"Adding yourself is turned off."}'),
+            (False, "Adding yourself is turned off."),
+        )
+        self.assertEqual(
+            poll.parse_add_rep_result('{"Result":false,"Message":"<b>bad</b>"}'),
+            (False, ""),
+        )
+
+    def test_join_board_posts_add_rep_and_respects_holds_and_already_joined(self):
+        board_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="1" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Giao Nguyen" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="2" />
+        <input id="DeviceKey" value="DESK_KEY" />
+        <input id="IsAddSelfActive" value="True" />
+        <input id="txbIsUserAddSelf" value="True" />
+        """
+        open_list = json.dumps([{
+            "PositionList": [
+                {"PersonId": 10, "FriendlyName": "Alex Kim", "StatusId": 41, "LeapFrogTypeId": 0}
+            ]
+        }])
+        posted = []
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False, "IsCrmLock": False, "IsFinanceLock": False})
+            if url.endswith("/Dv/AddRep"):
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"Result": True, "Message": ""})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            result = poll.join_board(object())
+        self.assertEqual(result, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["personId"], "99")
+        self.assertEqual(posted[0]["upListConfigId"], "42")
+        self.assertEqual(posted[0]["upListRepCount"], "1")
+        self.assertEqual(posted[0]["deviceKey"], "DESK_KEY")
+
+        # Hold blocks AddRep.
+        def hold_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": True, "IsCrmLock": False, "IsFinanceLock": False})
+            raise AssertionError("Should not post AddRep when on hold: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=hold_request):
+            hold_result = poll.join_board(object())
+        self.assertFalse(hold_result["ok"])
+        self.assertEqual(hold_result["status"], "hold")
+
+        # Already on Position list skips AddRep.
+        already_list = json.dumps([{
+            "PositionList": [
+                {"PersonId": 99, "FriendlyName": "Giao Nguyen", "StatusId": 41, "LeapFrogTypeId": 0}
+            ]
+        }])
+
+        def already_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, already_list
+            raise AssertionError("Should not check holds or post AddRep when already joined: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=already_request):
+            already_result = poll.join_board(object())
+        self.assertEqual(already_result, {"ok": True, "status": "already", "message": ""})
+
+    def test_join_request_file_round_trip_and_state_join_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["XDG_STATE_HOME"] = tmp
+            state_path = os.path.join(tmp, "state.json")
+            os.environ["NEXTUP_UP_STATE"] = state_path
+            try:
+                Path(poll.join_file()).write_text('{"id":"1733800000000"}\n', encoding="utf-8")
+                self.assertEqual(poll.peek_join(), "1733800000000")
+                self.assertEqual(poll.take_join(), "1733800000000")
+                self.assertEqual(poll.peek_join(), "")
+
+                poll.save_state(
+                    True,
+                    [{"name": "Alex Kim", "time": "15:01", "point": True}],
+                    "ok",
+                    can_join=True,
+                    joined=False,
+                    join_result={"id": "1733800000000", "ok": False, "status": "refused", "message": "Store is closed"},
+                )
+                saved = json.loads(Path(state_path).read_text(encoding="utf-8"))
+            finally:
+                os.environ.pop("XDG_STATE_HOME", None)
+                os.environ.pop("NEXTUP_UP_STATE", None)
+        self.assertTrue(saved["canJoin"])
+        self.assertFalse(saved["joined"])
+        self.assertEqual(saved["join"], {
+            "id": "1733800000000",
+            "ok": False,
+            "status": "refused",
+            "message": "Store is closed",
+        })
 
 
 if __name__ == "__main__":
