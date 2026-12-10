@@ -112,7 +112,6 @@ class PollTests(unittest.TestCase):
         self.assertEqual(ext_ctx["deviceKey"], "EXT_DESK_KEY")
         self.assertEqual(ext_ctx["ruleDeviceTypeId"], "2")
 
-        # When permission flags are absent, fall back to server validation.
         self.assertTrue(poll.board_context(base)["canJoin"])
 
     def test_position_meta_detects_joined_and_leapfrog(self):
@@ -123,7 +122,6 @@ class PollTests(unittest.TestCase):
                 {"PersonId": 20, "FriendlyName": "Blair Chen", "StatusId": 41, "LeapFrogTypeId": 0},
             ]
         }])
-        # Person 99 has down-band StatusId=12 without bookmark or shift=1, so not counted on Position list.
         meta = poll.position_meta(payload, auth_user_id="99", shift_type_id="0")
         self.assertFalse(meta["joined"])
         self.assertTrue(meta["isLeapFrogPresent"])
@@ -211,7 +209,6 @@ class PollTests(unittest.TestCase):
         self.assertEqual(posted[0]["upListRepCount"], "1")
         self.assertEqual(posted[0]["deviceKey"], "DESK_KEY")
 
-        # Hold blocks AddRep.
         def hold_request(_opener, url, data=None, headers=None, method=None):
             if url.endswith("/"):
                 return url, 200, board_html
@@ -226,7 +223,6 @@ class PollTests(unittest.TestCase):
         self.assertFalse(hold_result["ok"])
         self.assertEqual(hold_result["status"], "hold")
 
-        # Already on Position list skips AddRep.
         already_list = json.dumps([{
             "PositionList": [
                 {"PersonId": 99, "FriendlyName": "Giao Nguyen", "StatusId": 41, "LeapFrogTypeId": 0}
@@ -355,7 +351,6 @@ class PollTests(unittest.TestCase):
 
         with mock.patch.object(poll, "request", side_effect=fake_request):
             result = poll.join_board(object())
-            # Second context lookup should reuse the cached mobile key without re-querying GetDeviceList.
             ctx = poll.find_board_context(object())
         self.assertEqual(result, {"ok": True, "status": "joined", "message": ""})
         self.assertEqual(dev_list_calls, 1)

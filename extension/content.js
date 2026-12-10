@@ -1,6 +1,3 @@
-// Asks Nextup for the position list once a minute. The on-screen board is
-// left alone: it is the copy that sits still until someone refreshes it.
-
 const BOARD_ORIGIN = "https://login.thenextup.com"
 const FRESH_MS = 15000
 
@@ -22,7 +19,6 @@ function findBoard(doc) {
       const inner = findBoard(frame.contentDocument)
       if (inner) return inner
     } catch (error) {
-      // A cross-origin frame is not the board.
     }
   }
   return null

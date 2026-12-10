@@ -4,7 +4,6 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// The position queue. The first person is up.
 Panel {
   id: root
   moduleName: "giaodn.up"
@@ -108,7 +107,6 @@ Panel {
           }
         }
 
-        // The hero's subtitle is one uppercase line and cuts the rest off.
         PlainText {
           Layout.fillWidth: true
           wrapMode: Text.WordWrap

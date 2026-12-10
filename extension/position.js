@@ -1,6 +1,3 @@
-// Turns a Nextup position payload into the ordered list the board shows
-// after a manual refresh. Activity, guests, and phone numbers are ignored.
-
 var POSITION_ROW_MAX = 40
 var LEAP_NORMAL = 0
 var LEAP_FIXED = 1
@@ -21,8 +18,6 @@ function personName(value) {
   return kept[0] + " " + kept[kept.length - 1]
 }
 
-// The turn ends at RotationTime. Keep the clock as written, without shifting
-// it into another timezone. The widget formats HH:mm for display.
 function endClock(value) {
   if (value == null || value === "") return ""
   var text = String(value).trim()
@@ -138,8 +133,6 @@ function orderPosition(list, repsOnPoint, shiftTypeId) {
     if (!item) continue
     var name = personName(item.FriendlyName)
     if (!name) continue
-    // Only the person at the top has a turn-end time. The rest of the list
-    // is names alone.
     var time = top ? endClock(item.RotationTime) : ""
     top = false
     rows.push({

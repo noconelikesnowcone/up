@@ -1,6 +1,5 @@
 .pragma library
 
-// Who is up, from the Nextup position column. Names are display text only.
 var STALE_MS = 150000
 var NAME_MAX = 40
 var TIME_MAX = 16
@@ -9,8 +8,6 @@ var ROW_MAX = 40
 function plain(value, limit) {
   var cap = typeof limit === "number" ? limit : NAME_MAX
   var text = String(value == null ? "" : value)
-  // A bracket means this is markup, not a person's name. Drop the whole value
-  // so a stripped tag cannot leave a URL behind.
   if (/[<>]/.test(text)) return ""
   text = text.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, "")
   text = text.replace(/[&%]/g, "")
@@ -19,7 +16,6 @@ function plain(value, limit) {
   return text
 }
 
-// HH:mm from the reader. The pattern uses HH, H, hh, h, mm, a, and A.
 function formatTime(value, pattern) {
   var text = plain(value, 5)
   var match = /^(\d{2}):(\d{2})$/.exec(text)
@@ -66,8 +62,6 @@ function topName(view) {
   return typeof name === "string" ? name : ""
 }
 
-// A rotation is a new person at the top. The first list, an empty board, and
-// a clock-only update are not rotations.
 function rotated(previousTop, nextTop) {
   if (!previousTop || !nextTop) return false
   return previousTop !== nextTop
@@ -157,8 +151,6 @@ function board(text, now) {
     rows.push({ name: name, time: plain(row.time, TIME_MAX), point: row.point === true })
   }
   if (!rows.length) return blank("empty", joinInfo, canJoin, joined, leaveInfo, canLeave)
-  // The bar is short. It shows the given name of the first two people only.
-  // The panel still lists every full name.
   var shown = []
   for (var n = 0; n < rows.length && shown.length < 2; n++) {
     var given = rows[n].name.split(" ")[0]
