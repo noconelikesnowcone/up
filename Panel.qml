@@ -18,6 +18,7 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string status: host ? host.status : "offline"
+  readonly property bool muted: host ? host.muted === true : false
   readonly property string detail: {
     if (status === "empty") return strings.t("panel.nobody")
     if (status === "locked") return strings.t("panel.locked")
@@ -26,7 +27,11 @@ Panel {
     if (status === "item") return strings.t("panel.item")
     if (status === "away") return strings.t("panel.away")
     if (status !== "up") return strings.t("panel.offline")
-    return strings.t("panel.fresh")
+    return muted ? strings.t("panel.freshMuted") : strings.t("panel.fresh")
+  }
+
+  function toggleMute() {
+    if (host) host.toggleMute()
   }
 
   function submitCode() {
@@ -51,7 +56,13 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       blocked: codeField.activeFocus
+      readonly property bool muted: root.muted
+      readonly property color dim: root.dim
+      function toggleMute() { root.toggleMute() }
       onCloseRequested: root.close()
+      onTextKey: function(text) {
+        if (text === "m" || text === "M") root.toggleMute()
+      }
 
       ColumnLayout {
         id: content
@@ -59,10 +70,22 @@ Panel {
         spacing: Style.space(8)
 
         PanelHero {
+          id: hero
           Layout.fillWidth: true
           title: strings.t("title")
           foreground: root.foreground
           fontFamily: root.fontFamily
+          trailingControl: Component {
+            PanelActionButton {
+              iconText: keyCatcher.muted ? "\u{f075f}" : "\u{f057e}"
+              tooltipText: keyCatcher.muted ? strings.t("panel.unmute") : strings.t("panel.mute")
+              foreground: keyCatcher.muted ? keyCatcher.dim : hero.foreground
+              hoverColor: hero.foreground
+              fontFamily: hero.fontFamily
+              bordered: true
+              onClicked: keyCatcher.toggleMute()
+            }
+          }
         }
 
         // The hero's subtitle is one uppercase line and cuts the rest off.
