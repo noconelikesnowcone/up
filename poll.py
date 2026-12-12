@@ -1510,6 +1510,7 @@ def build_return_payload(context, snapshot, record, answer):
         "securityId": "0",
         "customReturn": "",
         "updatedBy": auth_name,
+        "yesNoArray": "",
         "isOriginalPosition": "false",
         "isBottomPosition": "false",
         "timeOffset": str(context.get("timeOffset") or "").strip(),
@@ -1592,6 +1593,7 @@ def build_onlist_checkin_payload(context, record, answer):
         "securityId": "0",
         "customReturn": "",
         "updatedBy": auth_name,
+        "yesNoArray": "",
         "timeOffset": form_number(context.get("timeOffset"), "0"),
         "turnToManagerId": form_number(record.get("TurnToManagerId"), "0"),
         "turnToManagerName": str(record.get("TurnToManagerName") or ""),
@@ -1603,10 +1605,10 @@ def build_onlist_checkin_payload(context, record, answer):
         "locGroupId": form_number(context.get("locGroupId"), "0"),
         "rowVer": str(record.get("RowVerString") or record.get("ActRowVerString") or "").strip(),
         "isBeta": str(context.get("isBeta") or "False").strip() or "False",
-        "dynQ1": "0",
-        "dynQ2": "0",
-        "dynQ3": "0",
-        "dynQ4": "0",
+        "dynQ1": "",
+        "dynQ2": "",
+        "dynQ3": "",
+        "dynQ4": "",
         "isFinanceList": "false",
         "isFinanceLink": str(context.get("isFinanceLink") or "false").strip() or "false",
         "scheduleEventId": "0",
@@ -1661,7 +1663,9 @@ def post_onlist_checkin(opener, context, record, answer):
     if checkin_accepted(status, resp):
         return {"ok": True, "status": "joined", "message": ""}
     if status != 200:
-        return {"ok": False, "status": "refused", "message": refusal_text(resp, "Nextup refused the check-in.")}
+        detail = refusal_text(resp, "Nextup refused the check-in.")
+        marker = "h=" + payload["upListHistoryId"] + " i=" + payload["upListIdentity"]
+        return {"ok": False, "status": "refused", "message": sanitize_message(detail + " " + marker, limit=180)}
     return {"ok": False, "status": "refused", "message": "This data has been changed by someone else."}
 
 

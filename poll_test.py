@@ -395,7 +395,8 @@ class PollTests(unittest.TestCase):
         self.assertEqual(appt_posted[0]["upListHistoryId"], "555")
         self.assertEqual(appt_posted[0]["upListIdentity"], "8")
         self.assertEqual(appt_posted[0]["rowVer"], "row-open")
-        self.assertEqual(appt_posted[0]["dynQ1"], "0")
+        self.assertEqual(appt_posted[0]["dynQ1"], "")
+        self.assertEqual(appt_posted[0]["yesNoArray"], "")
 
     def test_join_checks_in_an_appointment_on_the_activity_list(self):
         board_html = """
@@ -465,7 +466,8 @@ class PollTests(unittest.TestCase):
         self.assertEqual(posted[0]["upListId"], "42")
         self.assertEqual(posted[0]["rowVer"], "hist-row")
         self.assertEqual(posted[0]["serviceTypeCategoryId"], "1")
-        self.assertEqual(posted[0]["dynQ1"], "0")
+        self.assertEqual(posted[0]["dynQ1"], "")
+        self.assertEqual(posted[0]["yesNoArray"], "")
         self.assertNotIn("act-row", posted[0]["rowVer"])
 
         specific_posted = []
