@@ -83,7 +83,13 @@ When the page has `txbAddDeviceKey`, that key replaces `DeviceKey` and the post 
 
 Before the post, `GET /Dv/GetPersonHoldsByListHistoryId?personId=…&listHistoryId=0` is checked. `IsOnHold`, `IsCrmLock`, or `IsFinanceLock` blocks the add. A person already on the visible position list is left alone.
 
-The success body is JSON `{"Result": true|false, "Message": "…"}`. This release does not look for an open activity before adding. Nextup can refuse the post when one exists. The message from the server is shown in the panel.
+The success body is JSON `{"Result": true|false, "Message": "…"}`.
+
+Before that post, Join looks for an open row. No open row means Join posts `AddRep`.
+
+A record with a person is an open activity that `AddRep` now refuses to close unanswered. When that record is not an Appt/BeBack, Join answers it with `POST /Dv/UpListReturn` when `GET /Dv/GetDataTreeBtns` has exactly one conversion for that status, and that conversion is an auto-return or asks no further questions. The open status is `statusId`. The conversion is `convertStatusId`. `IsValid` false means the row changed. A record on another list is followed by `POST /Dv/JumpOnListToOnList` onto this list. That record comes from `GET /Dv/GetRepActiveHistory` with `upListHistoryId` 0, the same call the add button makes so a stale clicked row cannot hide this person's open record.
+
+An open Appt/BeBack is named on the activity list in the board payload (`ActivityList`: `UpListHistoryId`, `StatusValue`). Join asks `GET /Dv/GetRepOnListActiveHistory` with `upListHistoryId` 0, then with that activity's history id if the first reply does not include it. That history row is where `UpListIdentity` and `RowVerString` come from. Join is only offered when the person is not already on the position list, so the close is `POST /Dv/UpListReturn`, the same post the add button makes after the plate. `UpListReturnOnListCheckin` is the bookmark path for someone already sitting on the list. Calling it with no position row comes back as HTTP 500. The body uses the history row's `UpListIdentity`, `UpListId`, `UpListHistoryId`, and `RowVerString`. `ActRowVerString` is the row version only when the history reply has none. The body always includes `yesNoArray`, empty when there is no road-to-sale answer. When the appointment has an opportunity type, the visit category is the board's `ServiceTypeCategoryId`. Otherwise it is 1. The completion is the appointment, status 12, even when Be Back is also offered and even when the button asks a visit type or another question. Those extra answers stay blank. `IsValid` false means the row changed. A failure from the history lookup does not stop the join. Any other open row with two or more conversions, or one that still asks a visit type, source, manager intro, or extra question, is left for Nextup. The panel says there is an open record to answer.
 
 ## Leaving as Off Shift
 

@@ -195,6 +195,12 @@ class PollTests(unittest.TestCase):
                 return url, 200, open_list
             if "/Dv/GetPersonHoldsByListHistoryId" in url:
                 return url, 200, json.dumps({"IsOnHold": False, "IsCrmLock": False, "IsFinanceLock": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                self.assertIn("upListHistoryId=0", url)
+                return url, 200, "[]"
+            if "/Dv/GetRepActiveHistory" in url:
+                self.assertIn("upListHistoryId=0", url)
+                return url, 200, "null"
             if url.endswith("/Dv/AddRep"):
                 posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
                 return url, 200, json.dumps({"Result": True, "Message": ""})
@@ -239,6 +245,281 @@ class PollTests(unittest.TestCase):
         with mock.patch.object(poll, "request", side_effect=already_request):
             already_result = poll.join_board(object())
         self.assertEqual(already_result, {"ok": True, "status": "already", "message": ""})
+
+    def test_join_answers_one_open_record_and_leaves_a_choice(self):
+        board_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="1" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Giao Nguyen" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="3" />
+        <input id="IsAddSelfActive" value="True" />
+        <input id="txbIsUserAddSelf" value="True" />
+        """
+        open_list = json.dumps([{"PositionList": [{"PersonId": 10, "FriendlyName": "Alex Kim", "StatusId": 41}]}])
+        record = {
+            "PersonId": 99,
+            "StatusId": 11,
+            "StatusName": "Walk-In",
+            "UpListId": 42,
+            "UpListIdentity": 8,
+            "UpListHistoryId": 555,
+            "RowVerString": "row-open",
+            "StatusDateLocal": "12/12/2026 9:00:00 AM",
+            "TurnFromId": 0,
+        }
+        tree = [{
+            "ReturnButtons": [{
+                "StatusTypeId": 3,
+                "IsGraceBottom": False,
+                "RemoveStatusIdArray": "11",
+                "IsAutoReturn": 1,
+                "StatusId": 31,
+                "StatusName": "No Opp",
+            }],
+            "RemoveButtons": [{"StatusId": 11, "ReturnStatusId": 31, "OpportunityTypeId": 0}],
+        }]
+        posted = []
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, "[]"
+            if "/Dv/GetRepActiveHistory" in url:
+                return url, 200, json.dumps(record)
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps(tree)
+            if url.endswith("/Dv/UpListReturn"):
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"IsValid": True})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            result = poll.join_board(object())
+        self.assertEqual(result, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(posted[0]["personId"], "99")
+        self.assertEqual(posted[0]["statusId"], "11")
+        self.assertEqual(posted[0]["convertStatusId"], "31")
+        self.assertEqual(posted[0]["convertsName"], "No Opp")
+        self.assertEqual(posted[0]["upListHistoryId"], "555")
+        self.assertEqual(posted[0]["rowVer"], "row-open")
+        self.assertEqual(posted[0]["convertToAnotherId"], "41")
+
+        choices = [{
+            "ReturnButtons": [
+                {"StatusTypeId": 3, "RemoveStatusIdArray": "11", "IsAutoReturn": 0, "StatusId": 31, "StatusName": "No Opp"},
+                {"StatusTypeId": 3, "RemoveStatusIdArray": "11", "IsAutoReturn": 0, "StatusId": 32, "StatusName": "Sold"},
+            ],
+            "RemoveButtons": [],
+        }]
+
+        def choice_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, "[]"
+            if "/Dv/GetRepActiveHistory" in url:
+                return url, 200, json.dumps(record)
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps(choices)
+            raise AssertionError("Should not post a return when the record still needs an answer: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=choice_request):
+            choice = poll.join_board(object())
+        self.assertFalse(choice["ok"])
+        self.assertEqual(choice["status"], "refused")
+        self.assertIn("Walk-In", choice["message"])
+
+        appt = dict(record)
+        appt["StatusId"] = 12
+        appt["StatusName"] = "Appt/BeBack"
+        appt_tree = [{
+            "ReturnButtons": [
+                {
+                    "StatusTypeId": 3,
+                    "DisplayOrder": 2,
+                    "RemoveStatusIdArray": "12",
+                    "IsAutoReturn": 0,
+                    "IsVisitType": True,
+                    "StatusId": 23,
+                    "StatusName": "Be Back",
+                },
+                {
+                    "StatusTypeId": 3,
+                    "DisplayOrder": 1,
+                    "RemoveStatusIdArray": "12",
+                    "IsAutoReturn": 0,
+                    "IsVisitType": True,
+                    "StatusId": 12,
+                    "StatusName": "Appt/BeBack",
+                },
+            ],
+            "RemoveButtons": [{"StatusId": 12, "ReturnStatusId": 12, "OpportunityTypeId": 1}],
+        }]
+        appt_posted = []
+
+        def appt_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, json.dumps([appt])
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps(appt_tree)
+            if url.endswith("/Dv/UpListReturn"):
+                appt_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"IsValid": True})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=appt_request):
+            appt_result = poll.join_board(object())
+        self.assertEqual(appt_result, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(appt_posted[0]["statusId"], "12")
+        self.assertEqual(appt_posted[0]["convertStatusId"], "12")
+        self.assertEqual(appt_posted[0]["convertsName"], "Appt/BeBack")
+        self.assertEqual(appt_posted[0]["opportunityTypeId"], "1")
+        self.assertEqual(appt_posted[0]["upListHistoryId"], "555")
+        self.assertEqual(appt_posted[0]["upListIdentity"], "8")
+        self.assertEqual(appt_posted[0]["rowVer"], "row-open")
+        self.assertEqual(appt_posted[0]["dynQ1"], "")
+        self.assertEqual(appt_posted[0]["yesNoArray"], "")
+
+    def test_join_checks_in_an_appointment_on_the_activity_list(self):
+        board_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="1" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Giao Nguyen" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="3" />
+        <input id="IsAddSelfActive" value="True" />
+        <input id="txbIsUserAddSelf" value="True" />
+        """
+        board = json.dumps([{
+            "PositionList": [{"PersonId": 10, "FriendlyName": "Alex Kim", "StatusId": 41}],
+            "ActivityList": [{
+                "PersonId": 99,
+                "FriendlyName": "Giao Nguyen",
+                "StatusId": 12,
+                "StatusValue": "Appt/BeBack",
+                "UpListHistoryId": 777,
+                "ActRowVerString": "act-row",
+                "UpListId": 42,
+                "ServiceTypeCategoryId": 2,
+                "IsBookMark": True,
+            }],
+        }])
+        history = {
+            "PersonId": 99,
+            "StatusId": 12,
+            "StatusName": "Appt/BeBack",
+            "UpListHistoryId": 777,
+            "UpListIdentity": 15,
+            "UpListId": 42,
+            "RowVerString": "hist-row",
+            "ServiceTypeCategoryId": 2,
+        }
+        posted = []
+        history_urls = []
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, board
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                history_urls.append(url)
+                self.assertIn("upListHistoryId=0", url)
+                return url, 200, json.dumps([history])
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
+            if url.endswith("/Dv/UpListReturn"):
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"IsValid": True})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            result = poll.join_board(object())
+        self.assertEqual(result, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(len(history_urls), 1)
+        self.assertEqual(posted[0]["statusId"], "12")
+        self.assertEqual(posted[0]["convertStatusId"], "12")
+        self.assertEqual(posted[0]["upListHistoryId"], "777")
+        self.assertEqual(posted[0]["upListIdentity"], "15")
+        self.assertEqual(posted[0]["upListId"], "42")
+        self.assertEqual(posted[0]["rowVer"], "hist-row")
+        self.assertEqual(posted[0]["serviceTypeCategoryId"], "1")
+        self.assertEqual(posted[0]["dynQ1"], "")
+        self.assertEqual(posted[0]["yesNoArray"], "")
+        self.assertNotIn("act-row", posted[0]["rowVer"])
+
+        specific_posted = []
+
+        def specific_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, board
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                if "upListHistoryId=0" in url:
+                    return url, 200, "[]"
+                self.assertIn("upListHistoryId=777", url)
+                return url, 200, json.dumps([history])
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
+            if url.endswith("/Dv/UpListReturn"):
+                specific_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"IsValid": True})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=specific_request):
+            specific = poll.join_board(object())
+        self.assertEqual(specific, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(specific_posted[0]["upListIdentity"], "15")
+        self.assertEqual(specific_posted[0]["rowVer"], "hist-row")
+
+        fallback_posted = []
+
+        def fallback_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, board
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 500, "Something went wrong (HTTP 500). Reference 3590C67"
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
+            if url.endswith("/Dv/UpListReturn"):
+                fallback_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"IsValid": True})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fallback_request):
+            fallback = poll.join_board(object())
+        self.assertEqual(fallback, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(fallback_posted[0]["upListHistoryId"], "777")
+        self.assertEqual(fallback_posted[0]["rowVer"], "act-row")
 
     def test_join_request_file_round_trip_and_state_join_field(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -344,6 +625,10 @@ class PollTests(unittest.TestCase):
                 return url, 200, open_list
             if "/Dv/GetPersonHoldsByListHistoryId" in url:
                 return url, 200, json.dumps({"IsOnHold": False, "IsCrmLock": False, "IsFinanceLock": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, "[]"
+            if "/Dv/GetRepActiveHistory" in url:
+                return url, 200, "null"
             if url.endswith("/Dv/AddRep"):
                 posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
                 return url, 200, json.dumps({"Result": True, "Message": ""})
