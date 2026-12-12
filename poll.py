@@ -1191,6 +1191,48 @@ def conversion_needs_questions(button):
     return False
 
 
+def is_appt_beback(record):
+    status = return_filter_status(collapsed_status(record.get("StatusId") if isinstance(record, dict) else 0))
+    if status == 12:
+        return True
+    name = open_record_label(record).lower() if isinstance(record, dict) else ""
+    return "appt" in name or "be back" in name or "beback" in name
+
+
+def history_rows(data):
+    if isinstance(data, dict):
+        for key in ("History", "Records", "Data"):
+            nested = data.get(key)
+            if isinstance(nested, list):
+                data = nested
+                break
+        else:
+            if any(data.get(key) for key in ("UpListHistoryId", "PersonId", "StatusId")):
+                data = [data]
+            else:
+                return []
+    if not isinstance(data, list):
+        return []
+    return [row for row in data if isinstance(row, dict)]
+
+
+def appointment_completion(tree):
+    payload = tree_payload(tree) or {}
+    name = "Appt/BeBack"
+    for button in payload.get("ReturnButtons") or []:
+        if isinstance(button, dict) and collapsed_status(button.get("StatusId")) == 12:
+            found = str(button.get("StatusName") or "").strip()
+            if found:
+                name = found
+            break
+    opportunity = "1"
+    for button in payload.get("RemoveButtons") or []:
+        if isinstance(button, dict) and collapsed_status(button.get("StatusId")) == 12:
+            opportunity = str(button.get("OpportunityTypeId") or "1").strip() or "1"
+            break
+    return {"statusId": "12", "statusName": name, "opportunityTypeId": opportunity}
+
+
 def appt_beback_answer(matches, wanted):
     if wanted != 12:
         return None
@@ -1381,7 +1423,116 @@ def post_form(opener, path, payload):
     )
 
 
+def build_onlist_checkin_payload(context, record, answer):
+    auth_name = str(context.get("authName") or "").strip()
+    if not auth_name and str(context.get("deviceTypeId") or "") == "1":
+        auth_name = "Kiosk"
+    category = str(record.get("ServiceTypeCategoryId") or context.get("serviceTypeCategoryId") or "1").strip() or "1"
+    return {
+        "locationId": str(context.get("locationId") or "").strip(),
+        "serviceTypeCategoryId": category,
+        "upListHistoryId": str(record.get("UpListHistoryId") or record.get("ListHistoryId") or "0").strip() or "0",
+        "upListId": str(record.get("UpListId") or context.get("upListConfigId") or "").strip(),
+        "upListIdentity": str(record.get("UpListIdentity") or "0").strip() or "0",
+        "personId": str(context.get("personId") or "").strip(),
+        "friendlyName": auth_name,
+        "convertStatusId": answer["statusId"],
+        "convertsName": answer["statusName"],
+        "statusId": str(record.get("StatusId") or "").strip(),
+        "sourceId": "0",
+        "source": "",
+        "securityId": "0",
+        "customReturn": "",
+        "updatedBy": auth_name,
+        "timeOffset": str(context.get("timeOffset") or "").strip(),
+        "turnToManagerId": str(record.get("TurnToManagerId") or "0").strip() or "0",
+        "turnToManagerName": str(record.get("TurnToManagerName") or ""),
+        "manufacturerId": "0",
+        "manufacturerName": "",
+        "currentUserId": str(context.get("personId") or "").strip(),
+        "opportunityTypeId": answer["opportunityTypeId"],
+        "deviceTypeId": str(context.get("deviceTypeId") or "2").strip() or "2",
+        "locGroupId": str(context.get("locGroupId") or "0").strip() or "0",
+        "rowVer": str(record.get("RowVerString") or ""),
+        "isBeta": str(context.get("isBeta") or "False").strip() or "False",
+        "dynQ1": "",
+        "dynQ2": "",
+        "dynQ3": "",
+        "dynQ4": "",
+        "isFinanceList": "false",
+        "isFinanceLink": str(context.get("isFinanceLink") or "false").strip() or "false",
+        "scheduleEventId": "0",
+        "convertToAnotherId": "41",
+        "convertToAnotherName": "On List",
+        "advFinTypeId": str(context.get("advFinTypeId") or "0").strip() or "0",
+        "isGuestWaitQueue": str(context.get("isGuestWaitQueue") or "false").strip() or "false",
+        "isPaga": str(context.get("isPaga") or "false").strip() or "false",
+        "isToday": "true" if record_is_today(record.get("StatusDateLocal"), context.get("timeOffset")) else "false",
+        "isFinancePause": str(context.get("isFinancePause") or "false").strip() or "false",
+    }
+
+
+def checkin_accepted(status, body):
+    if status != 200:
+        return False
+    try:
+        data = parse_json_payload(body)
+    except (ValueError, json.JSONDecodeError):
+        data = body
+    if data is False:
+        return False
+    if isinstance(data, str) and data.strip().lower() == "false":
+        return False
+    if isinstance(data, dict) and "IsValid" in data and not as_bool(data.get("IsValid")):
+        return False
+    return True
+
+
+def post_onlist_checkin(opener, context, record, answer):
+    payload = build_onlist_checkin_payload(context, record, answer)
+    if not payload["friendlyName"]:
+        return {"ok": False, "status": "unavailable", "message": ""}
+    _url, status, resp = post_form(opener, "/Dv/UpListReturnOnListCheckin", payload)
+    if still_login(resp):
+        raise ReaderError("signin")
+    if checkin_accepted(status, resp):
+        return {"ok": True, "status": "joined", "message": ""}
+    if status != 200:
+        return {"ok": False, "status": "offline", "message": ""}
+    return {"ok": False, "status": "refused", "message": "This data has been changed by someone else."}
+
+
+def answer_history_rows(opener, context, rows):
+    found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
+        "listId": context.get("upListConfigId") or "",
+        "deviceTypeId": context.get("deviceTypeId") or "2",
+        "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
+    })
+    if not found:
+        tree = None
+    for record in rows:
+        if is_appt_beback(record):
+            answer = appointment_completion(tree)
+        else:
+            answer = choose_return_answer(record, tree) if tree is not None else None
+        if not answer:
+            label = open_record_label(record)
+            message = "You have an open " + label + " to answer on Nextup." if label else "You have an open record to answer on Nextup."
+            return {"ok": False, "status": "refused", "message": message}
+        outcome = post_onlist_checkin(opener, context, record, answer)
+        if not outcome["ok"]:
+            return outcome
+    return {"ok": True, "status": "joined", "message": ""}
+
+
 def answer_open_record(opener, context, snapshot, record):
+    if is_appt_beback(record):
+        found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
+            "listId": context.get("upListConfigId") or "",
+            "deviceTypeId": context.get("deviceTypeId") or "2",
+            "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
+        })
+        return post_onlist_checkin(opener, context, record, appointment_completion(tree if found else None))
     found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
         "listId": context.get("upListConfigId") or "",
         "deviceTypeId": context.get("deviceTypeId") or "2",
@@ -1452,6 +1603,17 @@ def join_board(opener):
     hold = check_holds(opener, context["personId"])
     if hold:
         return {"ok": False, "status": "hold", "message": hold}
+    found, history = fetch_json(opener, "/Dv/GetRepOnListActiveHistory", {
+        "upListConfigId": context.get("upListConfigId") or "",
+        "personId": context.get("personId") or "",
+        "upListHistoryId": "0",
+        "cache": "false",
+    })
+    if not found:
+        return {"ok": False, "status": "offline", "message": ""}
+    rows = history_rows(history)
+    if rows:
+        return answer_history_rows(opener, context, rows)
     found, active = fetch_json(opener, "/Dv/GetRepActiveHistory", {
         "locationId": context.get("locationId") or "",
         "serviceTypeCategoryId": context.get("serviceTypeCategoryId") or "",

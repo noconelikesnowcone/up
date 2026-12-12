@@ -195,6 +195,9 @@ class PollTests(unittest.TestCase):
                 return url, 200, open_list
             if "/Dv/GetPersonHoldsByListHistoryId" in url:
                 return url, 200, json.dumps({"IsOnHold": False, "IsCrmLock": False, "IsFinanceLock": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                self.assertIn("upListHistoryId=0", url)
+                return url, 200, "[]"
             if "/Dv/GetRepActiveHistory" in url:
                 self.assertIn("upListHistoryId=0", url)
                 return url, 200, "null"
@@ -287,6 +290,8 @@ class PollTests(unittest.TestCase):
                 return url, 200, open_list
             if "/Dv/GetPersonHoldsByListHistoryId" in url:
                 return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, "[]"
             if "/Dv/GetRepActiveHistory" in url:
                 return url, 200, json.dumps(record)
             if "/Dv/GetDataTreeBtns" in url:
@@ -322,6 +327,8 @@ class PollTests(unittest.TestCase):
                 return url, 200, open_list
             if "/Dv/GetPersonHoldsByListHistoryId" in url:
                 return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, "[]"
             if "/Dv/GetRepActiveHistory" in url:
                 return url, 200, json.dumps(record)
             if "/Dv/GetDataTreeBtns" in url:
@@ -369,13 +376,13 @@ class PollTests(unittest.TestCase):
                 return url, 200, open_list
             if "/Dv/GetPersonHoldsByListHistoryId" in url:
                 return url, 200, json.dumps({"IsOnHold": False})
-            if "/Dv/GetRepActiveHistory" in url:
-                return url, 200, json.dumps(appt)
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, json.dumps([appt])
             if "/Dv/GetDataTreeBtns" in url:
                 return url, 200, json.dumps(appt_tree)
-            if url.endswith("/Dv/UpListReturn"):
+            if url.endswith("/Dv/UpListReturnOnListCheckin"):
                 appt_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
-                return url, 200, json.dumps({"IsValid": True})
+                return url, 200, "True"
             raise AssertionError("Unexpected URL: " + url)
 
         with mock.patch.object(poll, "request", side_effect=appt_request):
@@ -385,6 +392,8 @@ class PollTests(unittest.TestCase):
         self.assertEqual(appt_posted[0]["convertStatusId"], "12")
         self.assertEqual(appt_posted[0]["convertsName"], "Appt/BeBack")
         self.assertEqual(appt_posted[0]["opportunityTypeId"], "1")
+        self.assertEqual(appt_posted[0]["upListHistoryId"], "555")
+        self.assertEqual(appt_posted[0]["rowVer"], "row-open")
 
     def test_join_request_file_round_trip_and_state_join_field(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -490,6 +499,8 @@ class PollTests(unittest.TestCase):
                 return url, 200, open_list
             if "/Dv/GetPersonHoldsByListHistoryId" in url:
                 return url, 200, json.dumps({"IsOnHold": False, "IsCrmLock": False, "IsFinanceLock": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, "[]"
             if "/Dv/GetRepActiveHistory" in url:
                 return url, 200, "null"
             if url.endswith("/Dv/AddRep"):
