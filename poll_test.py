@@ -529,9 +529,9 @@ class PollTests(unittest.TestCase):
         with mock.patch.object(poll, "request", side_effect=fallback_request):
             fallback = poll.join_board(object())
         self.assertEqual(fallback, {"ok": True, "status": "joined", "message": ""})
-        self.assertEqual(fallback_posted[0]["upListHistoryId"], "777")
+        self.assertEqual(fallback_posted[0]["upListHistoryId"], "0")
         self.assertEqual(fallback_posted[0]["upListIdentity"], "18")
-        self.assertEqual(fallback_posted[0]["rowVer"], "act-row")
+        self.assertEqual(fallback_posted[0]["rowVer"], "active-row")
 
     def test_join_reads_identity_when_the_history_row_has_none(self):
         board_html = """
@@ -595,10 +595,46 @@ class PollTests(unittest.TestCase):
             result = poll.join_board(object())
         self.assertEqual(result, {"ok": True, "status": "joined", "message": ""})
         self.assertTrue(any("upListHistoryId=0" in url for url in active_urls))
-        self.assertEqual(posted[0]["upListHistoryId"], "131943682")
+        self.assertEqual(posted[0]["upListHistoryId"], "0")
         self.assertEqual(posted[0]["upListIdentity"], "18")
         self.assertEqual(posted[0]["rowVer"], "hist-row")
+        self.assertEqual(posted[0]["turnFromId"], "0")
+        self.assertEqual(posted[0]["turnToId"], "0")
         self.assertEqual(posted[0]["yesNoArray"], "")
+
+        other = dict(active)
+        other["UpListHistoryId"] = 555001
+        other["UpListIdentity"] = 86832381
+        other["RowVerString"] = "active-row"
+        other_posted = []
+
+        def other_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, board
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, json.dumps([history])
+            if "/Dv/GetRepActiveHistory" in url:
+                if "upListHistoryId=0" in url:
+                    return url, 200, json.dumps(other)
+                return url, 200, json.dumps(history)
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
+            if url.endswith("/Dv/UpListReturn"):
+                other_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"IsValid": True})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=other_request):
+            other_result = poll.join_board(object())
+        self.assertEqual(other_result, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(other_posted[0]["upListHistoryId"], "555001")
+        self.assertEqual(other_posted[0]["upListIdentity"], "86832381")
+        self.assertEqual(other_posted[0]["rowVer"], "active-row")
+        self.assertNotEqual(other_posted[0]["upListHistoryId"], "131943682")
 
         refused = []
 
