@@ -1270,6 +1270,16 @@ def history_id(row):
     return str(row.get("UpListHistoryId") or row.get("ListHistoryId") or "").strip()
 
 
+def identity_value(record):
+    if not isinstance(record, dict):
+        return ""
+    for key in ("UpListIdentity", "upListIdentity"):
+        text = form_number(record.get(key), "")
+        if text and text != "0":
+            return text
+    return ""
+
+
 def checkin_category(context, answer):
     try:
         opportunity = int(str((answer or {}).get("opportunityTypeId") or "0").strip() or "0")
@@ -1301,6 +1311,7 @@ def merge_checkin_row(history_row, activity):
     for key in (
         "UpListIdentity",
         "UpListId",
+        "UpListHistoryId",
         "StatusId",
         "StatusName",
         "StatusValue",
@@ -1311,7 +1322,11 @@ def merge_checkin_row(history_row, activity):
         "ServiceTypeCategoryId",
         "OpportunityTypeId",
     ):
-        if not str(merged.get(key) or "").strip() and str(match.get(key) or "").strip():
+        if key == "UpListIdentity":
+            missing = not identity_value(merged)
+        else:
+            missing = not str(merged.get(key) or "").strip()
+        if missing and str(match.get(key) or "").strip() and (key != "UpListIdentity" or identity_value(match)):
             merged[key] = match.get(key)
     return merged
 
@@ -1490,11 +1505,9 @@ def build_return_payload(context, snapshot, record, answer):
     current_list = str(context.get("upListConfigId") or "").strip()
     jumping = bool(record_list and current_list and record_list != current_list)
     history = str(record.get("UpListHistoryId") or record.get("ListHistoryId") or "0").strip() or "0"
-    turn_from = str(record.get("TurnFromId") or "0").strip() or "0"
-    try:
-        turn_from_id = int(turn_from)
-    except ValueError:
-        turn_from_id = 0
+    status = return_filter_status(collapsed_status(record.get("StatusId")))
+    status_text = str(status) if status > 0 else str(record.get("StatusId") or "").strip()
+    status_name = str(record.get("StatusName") or record.get("StatusValue") or "").strip()
     return {
         "locationId": str(context.get("locationId") or "").strip(),
         "upListId": record_list,
@@ -1504,8 +1517,8 @@ def build_return_payload(context, snapshot, record, answer):
         "friendlyName": auth_name,
         "convertStatusId": answer["statusId"],
         "convertsName": answer["statusName"],
-        "statusId": str(record.get("StatusId") or "").strip(),
-        "statusName": str(record.get("StatusName") or "").strip(),
+        "statusId": status_text,
+        "statusName": status_name,
         "source": "",
         "securityId": "0",
         "customReturn": "",
@@ -1514,10 +1527,10 @@ def build_return_payload(context, snapshot, record, answer):
         "isOriginalPosition": "false",
         "isBottomPosition": "false",
         "timeOffset": str(context.get("timeOffset") or "").strip(),
-        "turnToId": turn_from if turn_from_id > 0 else "0",
-        "turnToName": str(record.get("TurnFromName") or "") if turn_from_id > 0 else "",
-        "turnFromId": turn_from,
-        "turnFromName": str(record.get("TurnFromName") or ""),
+        "turnToId": "0",
+        "turnToName": "",
+        "turnFromId": "0",
+        "turnFromName": "",
         "turnToManagerId": str(record.get("TurnToManagerId") or "0").strip() or "0",
         "turnToManagerName": str(record.get("TurnToManagerName") or ""),
         "anotherRepId": "0",
@@ -1588,16 +1601,87 @@ def refusal_text(body, fallback):
     return fallback
 
 
+def active_history_record(data):
+    if isinstance(data, list):
+        data = data[0] if data else None
+    return open_record(data)
+
+
+def fetch_active_history(opener, context, history_id):
+    category = form_number((context or {}).get("serviceTypeCategoryId"), "")
+    if not category or category == "0":
+        return None
+    found, data = fetch_json(opener, "/Dv/GetRepActiveHistory", {
+        "locationId": context.get("locationId") or "",
+        "serviceTypeCategoryId": category,
+        "upListConfigId": context.get("upListConfigId") or "",
+        "personId": context.get("personId") or "",
+        "timeOffset": context.get("timeOffset") or "",
+        "upListHistoryId": history_id or "0",
+        "cache": "false",
+    })
+    if not found:
+        return None
+    return active_history_record(data)
+
+
+def fill_return_identity(opener, context, record):
+    if not isinstance(record, dict) or identity_value(record):
+        return record
+    hid = history_id(record)
+    queries = ["0"]
+    if hid and hid != "0":
+        queries.append(hid)
+    chosen = None
+    for query_id in queries:
+        active = fetch_active_history(opener, context, query_id)
+        if not active or not identity_value(active):
+            continue
+        if hid and history_id(active) == hid:
+            chosen = active
+            break
+        if chosen is None:
+            chosen = active
+    if chosen is None:
+        return record
+    same = bool(hid and history_id(chosen) == hid)
+    merged = dict(chosen)
+    merged["UpListIdentity"] = chosen.get("UpListIdentity", identity_value(chosen))
+    if same or not history_id(chosen) or history_id(chosen) == "0":
+        merged["UpListHistoryId"] = "0"
+        merged.pop("ListHistoryId", None)
+        merged.pop("ActRowVerString", None)
+        if not str(merged.get("RowVerString") or "").strip():
+            if str(record.get("RowVerString") or "").strip():
+                merged["RowVerString"] = record.get("RowVerString")
+            elif str(record.get("ActRowVerString") or "").strip():
+                merged["ActRowVerString"] = record.get("ActRowVerString")
+    else:
+        merged.pop("ActRowVerString", None)
+    if not str(merged.get("StatusName") or "").strip():
+        label = str(record.get("StatusValue") or record.get("StatusName") or "").strip()
+        if label:
+            merged["StatusName"] = label
+    return merged
+
+
 def post_uplist_return(opener, context, snapshot, record, answer):
+    record = fill_return_identity(opener, context, record)
     payload, jumping = build_return_payload(context, snapshot, record, answer)
     if not str(payload.get("friendlyName") or "").strip():
         return {"ok": False, "status": "unavailable", "message": ""}
+    if not identity_value({"UpListIdentity": payload.get("upListIdentity")}):
+        return {
+            "ok": False,
+            "status": "refused",
+            "message": "Nextup did not return an id for the open record.",
+        }
     _url, status, resp = post_form(opener, "/Dv/UpListReturn", payload)
     if still_login(resp):
         raise ReaderError("signin")
     if status != 200:
         detail = refusal_text(resp, "Nextup refused the check-in.")
-        marker = "h=" + str(payload.get("upListHistoryId") or "") + " i=" + str(payload.get("upListIdentity") or "")
+        marker = "h=" + str(payload.get("upListHistoryId") or "") + " i=" + str(payload.get("upListIdentity") or "") + " s=" + str(payload.get("statusId") or "") + " u=" + str(payload.get("upListId") or "")
         return {"ok": False, "status": "refused", "message": sanitize_message(detail + " " + marker, limit=180)}
     try:
         data = parse_json_payload(resp)
