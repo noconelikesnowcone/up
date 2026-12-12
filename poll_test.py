@@ -846,6 +846,8 @@ class PollTests(unittest.TestCase):
                 return url, 200, board_html
             if "/Dv/GetDisplayViewUpListConfig" in url:
                 return url, 200, open_list
+            if "/Dv/GetRepOnListActiveHistory" in url or "/Dv/GetRepActiveHistory" in url:
+                return url, 200, "[]"
             if url.endswith("/Dv/RemoveRep"):
                 posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
                 return url, 200, "true"
@@ -874,6 +876,8 @@ class PollTests(unittest.TestCase):
                 return url, 200, json.dumps([{"PositionList": [
                     {"PersonId": 10, "FriendlyName": "Blair Chen", "StatusId": 41}
                 ]}])
+            if "/Dv/GetRepOnListActiveHistory" in url or "/Dv/GetRepActiveHistory" in url:
+                return url, 200, "[]"
             raise AssertionError("Should not remove someone who is not on the list: " + url)
 
         with mock.patch.object(poll, "request", side_effect=already_request):
@@ -885,6 +889,8 @@ class PollTests(unittest.TestCase):
                 return url, 200, board_html
             if "/Dv/GetDisplayViewUpListConfig" in url:
                 return url, 200, open_list
+            if "/Dv/GetRepOnListActiveHistory" in url or "/Dv/GetRepActiveHistory" in url:
+                return url, 200, "[]"
             if url.endswith("/Dv/RemoveRep"):
                 return url, 200, "98"
             raise AssertionError("Unexpected URL: " + url)
@@ -922,6 +928,8 @@ class PollTests(unittest.TestCase):
                 return url, 200, board_html
             if "/Dv/GetDisplayViewUpListConfig" in url:
                 return url, 200, open_list
+            if "/Dv/GetRepOnListActiveHistory" in url or "/Dv/GetRepActiveHistory" in url:
+                return url, 200, "[]"
             if url.endswith("/Dv/RepRemoveOnListWithAppt"):
                 posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
                 return url, 200, "True"
@@ -944,6 +952,8 @@ class PollTests(unittest.TestCase):
                 return url, 200, board_html
             if "/Dv/GetDisplayViewUpListConfig" in url:
                 return url, 200, open_list
+            if "/Dv/GetRepOnListActiveHistory" in url or "/Dv/GetRepActiveHistory" in url:
+                return url, 200, "[]"
             if url.endswith("/Dv/RepRemoveOnListWithAppt"):
                 return url, 200, "False"
             raise AssertionError("Unexpected URL: " + url)
@@ -952,6 +962,103 @@ class PollTests(unittest.TestCase):
             stale = poll.leave_board(object())
         self.assertFalse(stale["ok"])
         self.assertEqual(stale["status"], "refused")
+
+    def test_leave_closes_an_open_record_before_off_shift(self):
+        board_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="1" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Alex Kim" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="3" />
+        <input id="IsRemoveSelfActive" value="True" />
+        <input id="txbIsUserRemoveSelf" value="True" />
+        <input id="ReturnGracePeriodTop" value="5" />
+        <input id="ReturnGracePeriodBottom" value="9" />
+        """
+        board = json.dumps([{
+            "PositionList": [
+                {"PersonId": 99, "FriendlyName": "Alex Kim", "StatusId": 41, "PosRowVerString": "row-b"},
+            ],
+            "ActivityList": [{
+                "PersonId": 99,
+                "FriendlyName": "Alex Kim",
+                "StatusId": 12,
+                "StatusValue": "Appt/BeBack",
+                "UpListHistoryId": 131943682,
+                "ActRowVerString": "act-row",
+                "UpListId": 42,
+            }],
+        }])
+        history = {
+            "PersonId": 99,
+            "StatusId": 12,
+            "StatusName": "Appt/BeBack",
+            "UpListHistoryId": 131943682,
+            "UpListIdentity": 0,
+            "UpListId": 42,
+            "RowVerString": "hist-row",
+        }
+        active = dict(history)
+        active["UpListIdentity"] = 86832381
+        order = []
+        posted = []
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, board
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, json.dumps([history])
+            if "/Dv/GetRepActiveHistory" in url:
+                return url, 200, json.dumps(active)
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
+            if url.endswith("/Dv/UpListReturn"):
+                order.append("return")
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"IsValid": True})
+            if url.endswith("/Dv/RemoveRep"):
+                order.append("remove")
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, "true"
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            result = poll.leave_board(object())
+        self.assertEqual(result, {"ok": True, "status": "left", "message": ""})
+        self.assertEqual(order, ["return", "remove"])
+        self.assertEqual(posted[0]["upListHistoryId"], "0")
+        self.assertEqual(posted[0]["upListIdentity"], "86832381")
+        self.assertEqual(posted[0]["convertToAnotherId"], "15")
+        self.assertEqual(posted[0]["convertToAnotherName"], "Off Shift")
+        self.assertEqual(posted[0]["convertStatusId"], "12")
+        self.assertEqual(posted[1]["statusId"], "15")
+        self.assertEqual(posted[1]["statusName"], "Off Shift")
+
+        def refused_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, board
+            if "/Dv/GetRepOnListActiveHistory" in url:
+                return url, 200, json.dumps([history])
+            if "/Dv/GetRepActiveHistory" in url:
+                return url, 200, json.dumps(active)
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
+            if url.endswith("/Dv/UpListReturn"):
+                return url, 500, "Something went wrong (HTTP 500). Reference 0B2CD8F2"
+            if url.endswith("/Dv/RemoveRep"):
+                raise AssertionError("Should not leave the list while the open record is still open")
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=refused_request):
+            refused = poll.leave_board(object())
+        self.assertFalse(refused["ok"])
+        self.assertEqual(refused["status"], "refused")
 
 
 if __name__ == "__main__":

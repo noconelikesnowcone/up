@@ -1665,9 +1665,13 @@ def fill_return_identity(opener, context, record):
     return merged
 
 
-def post_uplist_return(opener, context, snapshot, record, answer):
+def post_uplist_return(opener, context, snapshot, record, answer, destination=None):
     record = fill_return_identity(opener, context, record)
     payload, jumping = build_return_payload(context, snapshot, record, answer)
+    if destination:
+        payload["convertToAnotherId"] = str(destination["statusId"])
+        payload["convertToAnotherName"] = str(destination["statusName"])
+        jumping = False
     if not str(payload.get("friendlyName") or "").strip():
         return {"ok": False, "status": "unavailable", "message": ""}
     if not identity_value({"UpListIdentity": payload.get("upListIdentity")}):
@@ -1714,7 +1718,7 @@ def post_uplist_return(opener, context, snapshot, record, answer):
     return {"ok": True, "status": "joined", "message": ""}
 
 
-def answer_history_rows(opener, context, snapshot, rows):
+def answer_history_rows(opener, context, snapshot, rows, destination=None):
     found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
         "listId": context.get("upListConfigId") or "",
         "deviceTypeId": context.get("deviceTypeId") or "2",
@@ -1731,20 +1735,27 @@ def answer_history_rows(opener, context, snapshot, rows):
             label = open_record_label(record)
             message = "You have an open " + label + " to answer on Nextup." if label else "You have an open record to answer on Nextup."
             return {"ok": False, "status": "refused", "message": message}
-        outcome = post_uplist_return(opener, context, snapshot, record, answer)
+        outcome = post_uplist_return(opener, context, snapshot, record, answer, destination=destination)
         if not outcome["ok"]:
             return outcome
     return {"ok": True, "status": "joined", "message": ""}
 
 
-def answer_open_record(opener, context, snapshot, record):
+def answer_open_record(opener, context, snapshot, record, destination=None):
     found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
         "listId": context.get("upListConfigId") or "",
         "deviceTypeId": context.get("deviceTypeId") or "2",
         "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
     })
     if is_appt_beback(record):
-        return post_uplist_return(opener, context, snapshot, record, appointment_completion(tree if found else None))
+        return post_uplist_return(
+            opener,
+            context,
+            snapshot,
+            record,
+            appointment_completion(tree if found else None),
+            destination=destination,
+        )
     if not found:
         return {"ok": False, "status": "offline", "message": ""}
     answer = choose_return_answer(record, tree)
@@ -1752,7 +1763,30 @@ def answer_open_record(opener, context, snapshot, record):
         label = open_record_label(record)
         message = "You have an open " + label + " to answer on Nextup." if label else "You have an open record to answer on Nextup."
         return {"ok": False, "status": "refused", "message": message}
-    return post_uplist_return(opener, context, snapshot, record, answer)
+    return post_uplist_return(opener, context, snapshot, record, answer, destination=destination)
+
+
+def close_open_record(opener, context, snapshot, destination=None):
+    activity = open_activity_rows(snapshot.get("payload") or "", context.get("personId") or "")
+    history = fetch_onlist_history(opener, context, activity)
+    rows = checkin_rows(activity, history)
+    if rows:
+        return answer_history_rows(opener, context, snapshot, rows, destination=destination)
+    found, active = fetch_json(opener, "/Dv/GetRepActiveHistory", {
+        "locationId": context.get("locationId") or "",
+        "serviceTypeCategoryId": context.get("serviceTypeCategoryId") or "",
+        "upListConfigId": context.get("upListConfigId") or "",
+        "personId": context.get("personId") or "",
+        "timeOffset": context.get("timeOffset") or "",
+        "upListHistoryId": "0",
+        "cache": "false",
+    })
+    if not found:
+        return {"ok": False, "status": "offline", "message": ""}
+    record = active_history_record(active)
+    if record:
+        return answer_open_record(opener, context, snapshot, record, destination=destination)
+    return {"ok": True, "status": "none", "message": ""}
 
 
 def join_board(opener):
@@ -1776,25 +1810,9 @@ def join_board(opener):
     hold = check_holds(opener, context["personId"])
     if hold:
         return {"ok": False, "status": "hold", "message": hold}
-    activity = open_activity_rows(snapshot.get("payload") or "", context.get("personId") or "")
-    history = fetch_onlist_history(opener, context, activity)
-    rows = checkin_rows(activity, history)
-    if rows:
-        return answer_history_rows(opener, context, snapshot, rows)
-    found, active = fetch_json(opener, "/Dv/GetRepActiveHistory", {
-        "locationId": context.get("locationId") or "",
-        "serviceTypeCategoryId": context.get("serviceTypeCategoryId") or "",
-        "upListConfigId": context.get("upListConfigId") or "",
-        "personId": context.get("personId") or "",
-        "timeOffset": context.get("timeOffset") or "",
-        "upListHistoryId": "0",
-        "cache": "false",
-    })
-    if not found:
-        return {"ok": False, "status": "offline", "message": ""}
-    record = open_record(active)
-    if record:
-        return answer_open_record(opener, context, snapshot, record)
+    closed = close_open_record(opener, context, snapshot)
+    if closed["status"] != "none":
+        return closed
     body = urllib.parse.urlencode(payload).encode("utf-8")
     _url, status, resp = request(
         opener,
@@ -1939,8 +1957,20 @@ def leave_board(opener):
     snapshot = fetch_board_snapshot(opener, context)
     if not snapshot:
         return {"ok": False, "status": "offline", "message": ""}
+    closed = close_open_record(opener, context, snapshot, {
+        "statusId": str(OFF_SHIFT_STATUS),
+        "statusName": OFF_SHIFT_NAME,
+    })
+    if not closed["ok"]:
+        return closed
+    if closed["status"] != "none":
+        snapshot = fetch_board_snapshot(opener, context)
+        if not snapshot:
+            return {"ok": False, "status": "offline", "message": ""}
     if not snapshot["joined"]:
-        return {"ok": True, "status": "already", "message": ""}
+        if closed["status"] == "none":
+            return {"ok": True, "status": "already", "message": ""}
+        return {"ok": True, "status": "left", "message": ""}
     seat = self_position(
         snapshot.get("payload") or "",
         context.get("personId", ""),
