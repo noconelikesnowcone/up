@@ -99,9 +99,11 @@ Removal is a reason picked from the list's button tree. `GET /Dv/GetDataTreeBtns
 | 15 | Off Shift | 0 | yes | no |
 | 30 | MEAL | 0 | no | yes |
 
-`Dv.js` posts the chosen reason to `POST /Dv/RemoveRep`. A bookmarkable reason can keep the person on the list when they are below the point row. Walk-In, Appointment, Delivery, and the other reasons are not implemented. Leave always sends Off Shift: `statusId` 15, `statusName` `Off Shift`, `opportunityTypeId` 0.
+`Dv.js` posts a plain up-list row to `POST /Dv/RemoveRep`. Leave sends Off Shift: `statusId` 15, `statusName` `Off Shift`, `opportunityTypeId` 0. Walk-In, Appointment, Delivery, and the other reasons are not offered.
 
 The rest of the body is the shape `Dv.js` builds in `uplist.move.remove`: list id in `upListId`, the person's current `curStatusId` and `PosRowVerString` as `rowVer`, their zero-based seat as `position`, the next two people as `topRepId` and `nextRepId`, and `upListRepCount` after this person is gone. `graceMin` is `ReturnGracePeriodTop` for the first seat and `ReturnGracePeriodBottom` otherwise. Both were 5 minutes on the board that was probed. `withCustomer` is false.
+
+A row that is still on the position list while holding an activity is different. `Dv.js` calls that an on-list activity: `IsBookMark`, status 43 (appointment / be-back), or status 44 (delivery). The opportunity menu, including Off Shift, is hidden for that row. The action the page shows is Remove Opportunity, and it posts `POST /Dv/RepRemoveOnListWithAppt` instead of `RemoveRep`. The body is `locationId`, `upListId`, `personId`, `timeOffset`, `position`, `upListRepCount` after this person, `topRepId`, `isJumpList`, `isLeapFrogPresent`, `rowVer`, `isBeta`, and `deviceTypeId`. `False` means the row changed. Anything else means the activity was cleared and the person left the list. The reader takes this path when the signed-in row is an on-list activity, and the panel hint says so.
 
 `RemoveRep` answers with a bare code, not the `Result` object used by `AddRep`:
 
@@ -114,4 +116,4 @@ The rest of the body is the shape `Dv.js` builds in `uplist.move.remove`: list i
 
 ## What is stored
 
-`~/.local/state/omarchy/giaodn.up.json` holds the time of the reading, whether the board was open, up to 40 names with a clock and a point flag, `canJoin`, `canLeave`, `joined`, and the last Join or Leave result. Passwords, device keys, and guest fields are not written there.
+`~/.local/state/omarchy/giaodn.up.json` holds the time of the reading, whether the board was open, up to 40 names with a clock and a point flag, `canJoin`, `canLeave`, `joined`, `activity` when that row is an on-list activity, and the last Join or Leave result. Passwords, device keys, and guest fields are not written there.

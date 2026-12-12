@@ -254,6 +254,21 @@ test("leave is available only while the signed-in person is on an open list", ()
   const empty = model.board(fresh({ rows: [], canLeave: true, joined: false }), now)
   assert.equal(model.leaveAllowed(empty, false), false)
 
+  const withActivity = model.board(fresh({
+    rows: [{ name: "Alex Kim", time: "15:01", point: true }],
+    canLeave: true,
+    joined: true,
+    activity: true
+  }), now)
+  assert.equal(withActivity.activity, true)
+  assert.equal(model.leaveAllowed(withActivity, false), true)
+  const plain = model.board(fresh({
+    rows: [{ name: "Alex Kim", time: "15:01", point: true }],
+    canLeave: true,
+    joined: true
+  }), now)
+  assert.equal(plain.activity, false)
+
   const refused = model.board(fresh({
     rows: [{ name: "Alex Kim", time: "15:01", point: true }],
     canLeave: true,

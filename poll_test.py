@@ -466,6 +466,64 @@ class PollTests(unittest.TestCase):
         self.assertEqual(stale["status"], "refused")
         self.assertIn("changed", stale["message"])
 
+    def test_leave_clears_an_on_list_activity(self):
+        board_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="1" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Alex Kim" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="3" />
+        <input id="IsRemoveSelfActive" value="True" />
+        <input id="txbIsUserRemoveSelf" value="True" />
+        <input id="IsJumpList" value="False" />
+        <input id="IsBeta" value="False" />
+        """
+        open_list = json.dumps([{
+            "PositionList": [
+                {"PersonId": 10, "FriendlyName": "Blair Chen", "StatusId": 41, "PosRowVerString": "row-a"},
+                {"PersonId": 99, "FriendlyName": "Alex Kim", "StatusId": 43, "IsBookMark": True, "PosRowVerString": "row-b"},
+            ]
+        }])
+        posted = []
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if url.endswith("/Dv/RepRemoveOnListWithAppt"):
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, "True"
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            result = poll.leave_board(object())
+        self.assertEqual(result, {"ok": True, "status": "left", "message": ""})
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["personId"], "99")
+        self.assertEqual(posted[0]["position"], "1")
+        self.assertEqual(posted[0]["rowVer"], "row-b")
+        self.assertEqual(posted[0]["topRepId"], "10")
+        self.assertEqual(posted[0]["upListRepCount"], "1")
+        self.assertEqual(posted[0]["deviceTypeId"], "3")
+        self.assertNotIn("statusId", posted[0])
+
+        def stale_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if url.endswith("/Dv/RepRemoveOnListWithAppt"):
+                return url, 200, "False"
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=stale_request):
+            stale = poll.leave_board(object())
+        self.assertFalse(stale["ok"])
+        self.assertEqual(stale["status"], "refused")
+
 
 if __name__ == "__main__":
     unittest.main()

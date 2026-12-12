@@ -41,7 +41,7 @@ function formatTime(value, pattern) {
   })
 }
 
-function blank(status, join, canJoin, joined, leave, canLeave) {
+function blank(status, join, canJoin, joined, leave, canLeave, activity) {
   return {
     status: status,
     name: "",
@@ -51,6 +51,7 @@ function blank(status, join, canJoin, joined, leave, canLeave) {
     canJoin: canJoin === true,
     canLeave: canLeave === true,
     joined: joined === true,
+    activity: activity === true,
     join: join || null,
     leave: leave || null
   }
@@ -141,6 +142,7 @@ function board(text, now) {
   var canJoin = parsed.canJoin === true
   var canLeave = parsed.canLeave === true
   var joined = parsed.joined === true
+  var activity = parsed.activity === true && joined
   var source = Array.isArray(parsed.rows) ? parsed.rows : []
   var rows = []
   for (var i = 0; i < source.length && rows.length < ROW_MAX; i++) {
@@ -150,7 +152,7 @@ function board(text, now) {
     if (!name) continue
     rows.push({ name: name, time: plain(row.time, TIME_MAX), point: row.point === true })
   }
-  if (!rows.length) return blank("empty", joinInfo, canJoin, joined, leaveInfo, canLeave)
+  if (!rows.length) return blank("empty", joinInfo, canJoin, joined, leaveInfo, canLeave, activity)
   var shown = []
   for (var n = 0; n < rows.length && shown.length < 2; n++) {
     var given = rows[n].name.split(" ")[0]
@@ -165,6 +167,7 @@ function board(text, now) {
     canJoin: canJoin,
     canLeave: canLeave,
     joined: joined,
+    activity: activity,
     join: joinInfo,
     leave: leaveInfo
   }

@@ -26,6 +26,7 @@ Panel {
   readonly property bool joining: host ? host.joining === true : false
   readonly property bool leaving: host ? host.leaving === true : false
   readonly property bool joined: host ? host.joined === true : false
+  readonly property bool activity: host ? host.activity === true : false
   readonly property string joinError: host ? host.joinError : ""
   readonly property string leaveError: host ? host.leaveError : ""
   readonly property string detail: {
@@ -145,7 +146,7 @@ Panel {
           iconText: root.leaving ? "\u{f0450}" : "\u{f0208}"
           iconSpinning: root.leaving
           text: root.leaving ? strings.t("panel.leaving") : strings.t("panel.leave")
-          tooltipText: strings.t("panel.leaveHint")
+          tooltipText: root.activity ? strings.t("panel.leaveActivityHint") : strings.t("panel.leaveHint")
           foreground: root.canTriggerLeave ? root.foreground : root.dim
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
