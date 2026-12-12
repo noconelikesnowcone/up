@@ -395,6 +395,55 @@ class PollTests(unittest.TestCase):
         self.assertEqual(appt_posted[0]["upListHistoryId"], "555")
         self.assertEqual(appt_posted[0]["rowVer"], "row-open")
 
+    def test_join_checks_in_an_appointment_on_the_activity_list(self):
+        board_html = """
+        <input id="UplistConfigId" value="42" />
+        <input id="LocationId" value="7" />
+        <input id="ServiceTypeCategoryId" value="1" />
+        <input id="txbAuthUserId" value="99" />
+        <input id="txbAuthUserName" value="Giao Nguyen" />
+        <input id="TimeOffset" value="-5" />
+        <input id="txbDeviceType" value="3" />
+        <input id="IsAddSelfActive" value="True" />
+        <input id="txbIsUserAddSelf" value="True" />
+        """
+        board = json.dumps([{
+            "PositionList": [{"PersonId": 10, "FriendlyName": "Alex Kim", "StatusId": 41}],
+            "ActivityList": [{
+                "PersonId": 99,
+                "FriendlyName": "Giao Nguyen",
+                "StatusId": 12,
+                "StatusValue": "Appt/BeBack",
+                "UpListHistoryId": 777,
+                "ActRowVerString": "act-row",
+                "UpListId": 42,
+                "IsBookMark": True,
+            }],
+        }])
+        posted = []
+
+        def fake_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, board
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
+            if url.endswith("/Dv/UpListReturnOnListCheckin"):
+                posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, "True"
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=fake_request):
+            result = poll.join_board(object())
+        self.assertEqual(result, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(posted[0]["statusId"], "12")
+        self.assertEqual(posted[0]["convertStatusId"], "12")
+        self.assertEqual(posted[0]["upListHistoryId"], "777")
+        self.assertEqual(posted[0]["rowVer"], "act-row")
+
     def test_join_request_file_round_trip_and_state_join_field(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["XDG_STATE_HOME"] = tmp

@@ -478,7 +478,13 @@ def request(opener, url, data=None, headers=None, method=None):
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             raise ReaderError("signin") from exc
-        raise ReaderError("offline") from exc
+        try:
+            raw = exc.read(BODY_MAX + 1)
+        except Exception:
+            raw = b""
+        if len(raw) > BODY_MAX:
+            raise ReaderError("offline") from exc
+        return url, exc.code, raw.decode("utf-8", "replace")
     except urllib.error.URLError as exc:
         raise ReaderError("offline") from exc
     except TimeoutError as exc:
@@ -1192,11 +1198,43 @@ def conversion_needs_questions(button):
 
 
 def is_appt_beback(record):
-    status = return_filter_status(collapsed_status(record.get("StatusId") if isinstance(record, dict) else 0))
+    if not isinstance(record, dict):
+        return False
+    status = return_filter_status(collapsed_status(record.get("StatusId")))
     if status == 12:
         return True
-    name = open_record_label(record).lower() if isinstance(record, dict) else ""
+    parts = []
+    for key in ("StatusName", "StatusValue"):
+        parts.append(str(record.get(key) or ""))
+    name = " ".join(parts).lower()
     return "appt" in name or "be back" in name or "beback" in name
+
+
+def open_activity_rows(payload, person_id):
+    try:
+        data = parse_json_payload(payload)
+    except (ValueError, json.JSONDecodeError):
+        return []
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if not isinstance(data, dict):
+        return []
+    wanted = str(person_id or "").strip()
+    if not wanted:
+        return []
+    mine = []
+    for row in data.get("ActivityList") or []:
+        if isinstance(row, dict) and str(row.get("PersonId") or "").strip() == wanted:
+            mine.append(row)
+    appointments = [row for row in mine if is_appt_beback(row)]
+    if appointments:
+        return appointments
+    others = []
+    for row in mine:
+        status = collapsed_status(row.get("StatusId"))
+        if as_bool(row.get("IsBookMark")) or 10 < status < 21 or status in (43, 44):
+            others.append(row)
+    return others
 
 
 def history_rows(data):
@@ -1424,7 +1462,7 @@ def post_form(opener, path, payload):
 
 
 def build_onlist_checkin_payload(context, record, answer):
-    auth_name = str(context.get("authName") or "").strip()
+    auth_name = str(context.get("authName") or record.get("FriendlyName") or "").strip()
     if not auth_name and str(context.get("deviceTypeId") or "") == "1":
         auth_name = "Kiosk"
     category = str(record.get("ServiceTypeCategoryId") or context.get("serviceTypeCategoryId") or "1").strip() or "1"
@@ -1453,7 +1491,7 @@ def build_onlist_checkin_payload(context, record, answer):
         "opportunityTypeId": answer["opportunityTypeId"],
         "deviceTypeId": str(context.get("deviceTypeId") or "2").strip() or "2",
         "locGroupId": str(context.get("locGroupId") or "0").strip() or "0",
-        "rowVer": str(record.get("RowVerString") or ""),
+        "rowVer": str(record.get("ActRowVerString") or record.get("RowVerString") or ""),
         "isBeta": str(context.get("isBeta") or "False").strip() or "False",
         "dynQ1": "",
         "dynQ2": "",
@@ -1470,6 +1508,21 @@ def build_onlist_checkin_payload(context, record, answer):
         "isToday": "true" if record_is_today(record.get("StatusDateLocal"), context.get("timeOffset")) else "false",
         "isFinancePause": str(context.get("isFinancePause") or "false").strip() or "false",
     }
+
+
+def refusal_text(body, fallback):
+    try:
+        data = parse_json_payload(body)
+    except (ValueError, json.JSONDecodeError):
+        data = None
+    if isinstance(data, dict):
+        message = sanitize_message(data.get("Message") or data.get("message") or "")
+        if message:
+            return message
+    text = sanitize_message(body)
+    if text and "doctype" not in text[:40].lower():
+        return text
+    return fallback
 
 
 def checkin_accepted(status, body):
@@ -1498,7 +1551,7 @@ def post_onlist_checkin(opener, context, record, answer):
     if checkin_accepted(status, resp):
         return {"ok": True, "status": "joined", "message": ""}
     if status != 200:
-        return {"ok": False, "status": "offline", "message": ""}
+        return {"ok": False, "status": "refused", "message": refusal_text(resp, "Nextup refused the check-in.")}
     return {"ok": False, "status": "refused", "message": "This data has been changed by someone else."}
 
 
@@ -1603,15 +1656,20 @@ def join_board(opener):
     hold = check_holds(opener, context["personId"])
     if hold:
         return {"ok": False, "status": "hold", "message": hold}
-    found, history = fetch_json(opener, "/Dv/GetRepOnListActiveHistory", {
-        "upListConfigId": context.get("upListConfigId") or "",
-        "personId": context.get("personId") or "",
-        "upListHistoryId": "0",
-        "cache": "false",
-    })
-    if not found:
-        return {"ok": False, "status": "offline", "message": ""}
-    rows = history_rows(history)
+    rows = open_activity_rows(snapshot.get("payload") or "", context.get("personId") or "")
+    if not rows:
+        try:
+            found, history = fetch_json(opener, "/Dv/GetRepOnListActiveHistory", {
+                "upListConfigId": context.get("upListConfigId") or "",
+                "personId": context.get("personId") or "",
+                "upListHistoryId": "0",
+                "cache": "false",
+            })
+        except ReaderError as exc:
+            if exc.reason == "signin":
+                raise
+            found, history = False, None
+        rows = history_rows(history) if found else []
     if rows:
         return answer_history_rows(opener, context, rows)
     found, active = fetch_json(opener, "/Dv/GetRepActiveHistory", {
