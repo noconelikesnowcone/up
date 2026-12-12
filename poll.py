@@ -1500,7 +1500,7 @@ def build_return_payload(context, snapshot, record, answer):
         "upListId": record_list,
         "upListIdentity": str(record.get("UpListIdentity") or "0").strip() or "0",
         "personId": str(context.get("personId") or "").strip(),
-        "serviceTypeCategoryId": str(record.get("ServiceTypeCategoryId") or context.get("serviceTypeCategoryId") or "").strip(),
+        "serviceTypeCategoryId": checkin_category(context, answer),
         "friendlyName": auth_name,
         "convertStatusId": answer["statusId"],
         "convertsName": answer["statusName"],
@@ -1537,7 +1537,7 @@ def build_return_payload(context, snapshot, record, answer):
         "opportunityTypeId": answer["opportunityTypeId"],
         "deviceTypeId": str(context.get("deviceTypeId") or "2").strip() or "2",
         "locGroupId": str(context.get("locGroupId") or "0").strip() or "0",
-        "rowVer": str(record.get("RowVerString") or ""),
+        "rowVer": str(record.get("RowVerString") or record.get("ActRowVerString") or ""),
         "isBeta": str(context.get("isBeta") or "False").strip() or "False",
         "dynQ1": "",
         "dynQ2": "",
@@ -1573,55 +1573,6 @@ def post_form(opener, path, payload):
     )
 
 
-def build_onlist_checkin_payload(context, record, answer):
-    auth_name = str(context.get("authName") or record.get("FriendlyName") or "").strip()
-    if not auth_name and str(context.get("deviceTypeId") or "") == "1":
-        auth_name = "Kiosk"
-    return {
-        "locationId": form_number(context.get("locationId"), "0"),
-        "serviceTypeCategoryId": checkin_category(context, answer),
-        "upListHistoryId": form_number(record.get("UpListHistoryId") or record.get("ListHistoryId"), "0"),
-        "upListId": form_number(record.get("UpListId") or context.get("upListConfigId"), "0"),
-        "upListIdentity": form_number(record.get("UpListIdentity"), "0"),
-        "personId": form_number(context.get("personId"), "0"),
-        "friendlyName": auth_name,
-        "convertStatusId": form_number(answer.get("statusId"), "0"),
-        "convertsName": answer["statusName"],
-        "statusId": form_number(record.get("StatusId"), "0"),
-        "sourceId": "0",
-        "source": "",
-        "securityId": "0",
-        "customReturn": "",
-        "updatedBy": auth_name,
-        "yesNoArray": "",
-        "timeOffset": form_number(context.get("timeOffset"), "0"),
-        "turnToManagerId": form_number(record.get("TurnToManagerId"), "0"),
-        "turnToManagerName": str(record.get("TurnToManagerName") or ""),
-        "manufacturerId": "0",
-        "manufacturerName": "",
-        "currentUserId": form_number(context.get("personId"), "0"),
-        "opportunityTypeId": form_number(answer.get("opportunityTypeId"), "0"),
-        "deviceTypeId": form_number(context.get("deviceTypeId") or "2", "2"),
-        "locGroupId": form_number(context.get("locGroupId"), "0"),
-        "rowVer": str(record.get("RowVerString") or record.get("ActRowVerString") or "").strip(),
-        "isBeta": str(context.get("isBeta") or "False").strip() or "False",
-        "dynQ1": "",
-        "dynQ2": "",
-        "dynQ3": "",
-        "dynQ4": "",
-        "isFinanceList": "false",
-        "isFinanceLink": str(context.get("isFinanceLink") or "false").strip() or "false",
-        "scheduleEventId": "0",
-        "convertToAnotherId": "41",
-        "convertToAnotherName": "On List",
-        "advFinTypeId": form_number(context.get("advFinTypeId"), "0"),
-        "isGuestWaitQueue": str(context.get("isGuestWaitQueue") or "false").strip() or "false",
-        "isPaga": str(context.get("isPaga") or "false").strip() or "false",
-        "isToday": "true" if record_is_today(record.get("StatusDateLocal"), context.get("timeOffset")) else "false",
-        "isFinancePause": str(context.get("isFinancePause") or "false").strip() or "false",
-    }
-
-
 def refusal_text(body, fallback):
     try:
         data = parse_json_payload(body)
@@ -1637,87 +1588,17 @@ def refusal_text(body, fallback):
     return fallback
 
 
-def checkin_accepted(status, body):
-    if status != 200:
-        return False
-    try:
-        data = parse_json_payload(body)
-    except (ValueError, json.JSONDecodeError):
-        data = body
-    if data is False:
-        return False
-    if isinstance(data, str) and data.strip().lower() == "false":
-        return False
-    if isinstance(data, dict) and "IsValid" in data and not as_bool(data.get("IsValid")):
-        return False
-    return True
-
-
-def post_onlist_checkin(opener, context, record, answer):
-    payload = build_onlist_checkin_payload(context, record, answer)
-    if not payload["friendlyName"]:
-        return {"ok": False, "status": "unavailable", "message": ""}
-    _url, status, resp = post_form(opener, "/Dv/UpListReturnOnListCheckin", payload)
-    if still_login(resp):
-        raise ReaderError("signin")
-    if checkin_accepted(status, resp):
-        return {"ok": True, "status": "joined", "message": ""}
-    if status != 200:
-        detail = refusal_text(resp, "Nextup refused the check-in.")
-        marker = "h=" + payload["upListHistoryId"] + " i=" + payload["upListIdentity"]
-        return {"ok": False, "status": "refused", "message": sanitize_message(detail + " " + marker, limit=180)}
-    return {"ok": False, "status": "refused", "message": "This data has been changed by someone else."}
-
-
-def answer_history_rows(opener, context, rows):
-    found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
-        "listId": context.get("upListConfigId") or "",
-        "deviceTypeId": context.get("deviceTypeId") or "2",
-        "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
-    })
-    if not found:
-        tree = None
-    for record in rows:
-        if is_appt_beback(record):
-            answer = appointment_completion(tree)
-        else:
-            answer = choose_return_answer(record, tree) if tree is not None else None
-        if not answer:
-            label = open_record_label(record)
-            message = "You have an open " + label + " to answer on Nextup." if label else "You have an open record to answer on Nextup."
-            return {"ok": False, "status": "refused", "message": message}
-        outcome = post_onlist_checkin(opener, context, record, answer)
-        if not outcome["ok"]:
-            return outcome
-    return {"ok": True, "status": "joined", "message": ""}
-
-
-def answer_open_record(opener, context, snapshot, record):
-    if is_appt_beback(record):
-        found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
-            "listId": context.get("upListConfigId") or "",
-            "deviceTypeId": context.get("deviceTypeId") or "2",
-            "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
-        })
-        return post_onlist_checkin(opener, context, record, appointment_completion(tree if found else None))
-    found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
-        "listId": context.get("upListConfigId") or "",
-        "deviceTypeId": context.get("deviceTypeId") or "2",
-        "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
-    })
-    if not found:
-        return {"ok": False, "status": "offline", "message": ""}
-    answer = choose_return_answer(record, tree)
-    if not answer:
-        label = open_record_label(record)
-        message = "You have an open " + label + " to answer on Nextup." if label else "You have an open record to answer on Nextup."
-        return {"ok": False, "status": "refused", "message": message}
+def post_uplist_return(opener, context, snapshot, record, answer):
     payload, jumping = build_return_payload(context, snapshot, record, answer)
+    if not str(payload.get("friendlyName") or "").strip():
+        return {"ok": False, "status": "unavailable", "message": ""}
     _url, status, resp = post_form(opener, "/Dv/UpListReturn", payload)
     if still_login(resp):
         raise ReaderError("signin")
     if status != 200:
-        return {"ok": False, "status": "offline", "message": ""}
+        detail = refusal_text(resp, "Nextup refused the check-in.")
+        marker = "h=" + str(payload.get("upListHistoryId") or "") + " i=" + str(payload.get("upListIdentity") or "")
+        return {"ok": False, "status": "refused", "message": sanitize_message(detail + " " + marker, limit=180)}
     try:
         data = parse_json_payload(resp)
     except (ValueError, json.JSONDecodeError):
@@ -1749,6 +1630,47 @@ def answer_open_record(opener, context, snapshot, record):
     return {"ok": True, "status": "joined", "message": ""}
 
 
+def answer_history_rows(opener, context, snapshot, rows):
+    found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
+        "listId": context.get("upListConfigId") or "",
+        "deviceTypeId": context.get("deviceTypeId") or "2",
+        "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
+    })
+    if not found:
+        tree = None
+    for record in rows:
+        if is_appt_beback(record):
+            answer = appointment_completion(tree)
+        else:
+            answer = choose_return_answer(record, tree) if tree is not None else None
+        if not answer:
+            label = open_record_label(record)
+            message = "You have an open " + label + " to answer on Nextup." if label else "You have an open record to answer on Nextup."
+            return {"ok": False, "status": "refused", "message": message}
+        outcome = post_uplist_return(opener, context, snapshot, record, answer)
+        if not outcome["ok"]:
+            return outcome
+    return {"ok": True, "status": "joined", "message": ""}
+
+
+def answer_open_record(opener, context, snapshot, record):
+    found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
+        "listId": context.get("upListConfigId") or "",
+        "deviceTypeId": context.get("deviceTypeId") or "2",
+        "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
+    })
+    if is_appt_beback(record):
+        return post_uplist_return(opener, context, snapshot, record, appointment_completion(tree if found else None))
+    if not found:
+        return {"ok": False, "status": "offline", "message": ""}
+    answer = choose_return_answer(record, tree)
+    if not answer:
+        label = open_record_label(record)
+        message = "You have an open " + label + " to answer on Nextup." if label else "You have an open record to answer on Nextup."
+        return {"ok": False, "status": "refused", "message": message}
+    return post_uplist_return(opener, context, snapshot, record, answer)
+
+
 def join_board(opener):
     context = find_board_context(opener)
     if not context:
@@ -1774,7 +1696,7 @@ def join_board(opener):
     history = fetch_onlist_history(opener, context, activity)
     rows = checkin_rows(activity, history)
     if rows:
-        return answer_history_rows(opener, context, rows)
+        return answer_history_rows(opener, context, snapshot, rows)
     found, active = fetch_json(opener, "/Dv/GetRepActiveHistory", {
         "locationId": context.get("locationId") or "",
         "serviceTypeCategoryId": context.get("serviceTypeCategoryId") or "",

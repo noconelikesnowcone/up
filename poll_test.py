@@ -380,9 +380,9 @@ class PollTests(unittest.TestCase):
                 return url, 200, json.dumps([appt])
             if "/Dv/GetDataTreeBtns" in url:
                 return url, 200, json.dumps(appt_tree)
-            if url.endswith("/Dv/UpListReturnOnListCheckin"):
+            if url.endswith("/Dv/UpListReturn"):
                 appt_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
-                return url, 200, "True"
+                return url, 200, json.dumps({"IsValid": True})
             raise AssertionError("Unexpected URL: " + url)
 
         with mock.patch.object(poll, "request", side_effect=appt_request):
@@ -450,9 +450,9 @@ class PollTests(unittest.TestCase):
                 return url, 200, json.dumps([history])
             if "/Dv/GetDataTreeBtns" in url:
                 return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
-            if url.endswith("/Dv/UpListReturnOnListCheckin"):
+            if url.endswith("/Dv/UpListReturn"):
                 posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
-                return url, 200, "True"
+                return url, 200, json.dumps({"IsValid": True})
             raise AssertionError("Unexpected URL: " + url)
 
         with mock.patch.object(poll, "request", side_effect=fake_request):
@@ -486,9 +486,9 @@ class PollTests(unittest.TestCase):
                 return url, 200, json.dumps([history])
             if "/Dv/GetDataTreeBtns" in url:
                 return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
-            if url.endswith("/Dv/UpListReturnOnListCheckin"):
+            if url.endswith("/Dv/UpListReturn"):
                 specific_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
-                return url, 200, "True"
+                return url, 200, json.dumps({"IsValid": True})
             raise AssertionError("Unexpected URL: " + url)
 
         with mock.patch.object(poll, "request", side_effect=specific_request):
@@ -510,9 +510,9 @@ class PollTests(unittest.TestCase):
                 return url, 500, "Something went wrong (HTTP 500). Reference 3590C67"
             if "/Dv/GetDataTreeBtns" in url:
                 return url, 200, json.dumps([{"ReturnButtons": [], "RemoveButtons": []}])
-            if url.endswith("/Dv/UpListReturnOnListCheckin"):
+            if url.endswith("/Dv/UpListReturn"):
                 fallback_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
-                return url, 200, "True"
+                return url, 200, json.dumps({"IsValid": True})
             raise AssertionError("Unexpected URL: " + url)
 
         with mock.patch.object(poll, "request", side_effect=fallback_request):
