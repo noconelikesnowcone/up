@@ -1254,6 +1254,117 @@ def history_rows(data):
     return [row for row in data if isinstance(row, dict)]
 
 
+def form_number(value, default="0"):
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return default
+    try:
+        return str(int(text))
+    except ValueError:
+        return default
+
+
+def history_id(row):
+    if not isinstance(row, dict):
+        return ""
+    return str(row.get("UpListHistoryId") or row.get("ListHistoryId") or "").strip()
+
+
+def checkin_category(context, answer):
+    try:
+        opportunity = int(str((answer or {}).get("opportunityTypeId") or "0").strip() or "0")
+    except ValueError:
+        opportunity = 0
+    if opportunity > 0:
+        category = form_number((context or {}).get("serviceTypeCategoryId"), "")
+        if category and category != "0":
+            return category
+    return "1"
+
+
+def merge_checkin_row(history_row, activity):
+    merged = dict(history_row)
+    hid = history_id(history_row)
+    match = None
+    for row in activity:
+        if history_id(row) == hid and hid:
+            match = row
+            break
+    if match is None and len(activity) == 1:
+        match = activity[0]
+    if not match:
+        return merged
+    if not str(merged.get("RowVerString") or "").strip():
+        act = str(match.get("ActRowVerString") or "").strip()
+        if act:
+            merged["ActRowVerString"] = match.get("ActRowVerString")
+    for key in (
+        "UpListIdentity",
+        "UpListId",
+        "StatusId",
+        "StatusName",
+        "StatusValue",
+        "FriendlyName",
+        "StatusDateLocal",
+        "TurnToManagerId",
+        "TurnToManagerName",
+        "ServiceTypeCategoryId",
+        "OpportunityTypeId",
+    ):
+        if not str(merged.get(key) or "").strip() and str(match.get(key) or "").strip():
+            merged[key] = match.get(key)
+    return merged
+
+
+def checkin_rows(activity, history):
+    ids = {history_id(row) for row in activity}
+    ids.discard("")
+    ids.discard("0")
+    chosen = []
+    for row in history:
+        hid = history_id(row)
+        if ids:
+            if hid in ids:
+                chosen.append(merge_checkin_row(row, activity))
+        elif is_appt_beback(row):
+            chosen.append(merge_checkin_row(row, activity))
+    if chosen:
+        appointments = [row for row in chosen if is_appt_beback(row)]
+        return appointments or chosen
+    return list(activity)
+
+
+def fetch_onlist_history(opener, context, activity):
+    ids = {history_id(row) for row in activity}
+    ids.discard("")
+    ids.discard("0")
+
+    def load(hid):
+        try:
+            found, data = fetch_json(opener, "/Dv/GetRepOnListActiveHistory", {
+                "upListConfigId": context.get("upListConfigId") or "",
+                "personId": context.get("personId") or "",
+                "upListHistoryId": hid,
+                "cache": "false",
+            })
+        except ReaderError as exc:
+            if exc.reason == "signin":
+                raise
+            return []
+        if not found:
+            return []
+        return history_rows(data)
+
+    opened = load("0")
+    if opened and (not ids or any(history_id(row) in ids for row in opened)):
+        return opened
+    for hid in ids:
+        specific = load(hid)
+        if specific:
+            return specific
+    return opened
+
+
 def appointment_completion(tree):
     payload = tree_payload(tree) or {}
     name = "Appt/BeBack"
@@ -1465,44 +1576,43 @@ def build_onlist_checkin_payload(context, record, answer):
     auth_name = str(context.get("authName") or record.get("FriendlyName") or "").strip()
     if not auth_name and str(context.get("deviceTypeId") or "") == "1":
         auth_name = "Kiosk"
-    category = str(record.get("ServiceTypeCategoryId") or context.get("serviceTypeCategoryId") or "1").strip() or "1"
     return {
-        "locationId": str(context.get("locationId") or "").strip(),
-        "serviceTypeCategoryId": category,
-        "upListHistoryId": str(record.get("UpListHistoryId") or record.get("ListHistoryId") or "0").strip() or "0",
-        "upListId": str(record.get("UpListId") or context.get("upListConfigId") or "").strip(),
-        "upListIdentity": str(record.get("UpListIdentity") or "0").strip() or "0",
-        "personId": str(context.get("personId") or "").strip(),
+        "locationId": form_number(context.get("locationId"), "0"),
+        "serviceTypeCategoryId": checkin_category(context, answer),
+        "upListHistoryId": form_number(record.get("UpListHistoryId") or record.get("ListHistoryId"), "0"),
+        "upListId": form_number(record.get("UpListId") or context.get("upListConfigId"), "0"),
+        "upListIdentity": form_number(record.get("UpListIdentity"), "0"),
+        "personId": form_number(context.get("personId"), "0"),
         "friendlyName": auth_name,
-        "convertStatusId": answer["statusId"],
+        "convertStatusId": form_number(answer.get("statusId"), "0"),
         "convertsName": answer["statusName"],
-        "statusId": str(record.get("StatusId") or "").strip(),
+        "statusId": form_number(record.get("StatusId"), "0"),
         "sourceId": "0",
         "source": "",
         "securityId": "0",
         "customReturn": "",
         "updatedBy": auth_name,
-        "timeOffset": str(context.get("timeOffset") or "").strip(),
-        "turnToManagerId": str(record.get("TurnToManagerId") or "0").strip() or "0",
+        "timeOffset": form_number(context.get("timeOffset"), "0"),
+        "turnToManagerId": form_number(record.get("TurnToManagerId"), "0"),
         "turnToManagerName": str(record.get("TurnToManagerName") or ""),
         "manufacturerId": "0",
         "manufacturerName": "",
-        "currentUserId": str(context.get("personId") or "").strip(),
-        "opportunityTypeId": answer["opportunityTypeId"],
-        "deviceTypeId": str(context.get("deviceTypeId") or "2").strip() or "2",
-        "locGroupId": str(context.get("locGroupId") or "0").strip() or "0",
-        "rowVer": str(record.get("ActRowVerString") or record.get("RowVerString") or ""),
+        "currentUserId": form_number(context.get("personId"), "0"),
+        "opportunityTypeId": form_number(answer.get("opportunityTypeId"), "0"),
+        "deviceTypeId": form_number(context.get("deviceTypeId") or "2", "2"),
+        "locGroupId": form_number(context.get("locGroupId"), "0"),
+        "rowVer": str(record.get("RowVerString") or record.get("ActRowVerString") or "").strip(),
         "isBeta": str(context.get("isBeta") or "False").strip() or "False",
-        "dynQ1": "",
-        "dynQ2": "",
-        "dynQ3": "",
-        "dynQ4": "",
+        "dynQ1": "0",
+        "dynQ2": "0",
+        "dynQ3": "0",
+        "dynQ4": "0",
         "isFinanceList": "false",
         "isFinanceLink": str(context.get("isFinanceLink") or "false").strip() or "false",
         "scheduleEventId": "0",
         "convertToAnotherId": "41",
         "convertToAnotherName": "On List",
-        "advFinTypeId": str(context.get("advFinTypeId") or "0").strip() or "0",
+        "advFinTypeId": form_number(context.get("advFinTypeId"), "0"),
         "isGuestWaitQueue": str(context.get("isGuestWaitQueue") or "false").strip() or "false",
         "isPaga": str(context.get("isPaga") or "false").strip() or "false",
         "isToday": "true" if record_is_today(record.get("StatusDateLocal"), context.get("timeOffset")) else "false",
@@ -1656,20 +1766,9 @@ def join_board(opener):
     hold = check_holds(opener, context["personId"])
     if hold:
         return {"ok": False, "status": "hold", "message": hold}
-    rows = open_activity_rows(snapshot.get("payload") or "", context.get("personId") or "")
-    if not rows:
-        try:
-            found, history = fetch_json(opener, "/Dv/GetRepOnListActiveHistory", {
-                "upListConfigId": context.get("upListConfigId") or "",
-                "personId": context.get("personId") or "",
-                "upListHistoryId": "0",
-                "cache": "false",
-            })
-        except ReaderError as exc:
-            if exc.reason == "signin":
-                raise
-            found, history = False, None
-        rows = history_rows(history) if found else []
+    activity = open_activity_rows(snapshot.get("payload") or "", context.get("personId") or "")
+    history = fetch_onlist_history(opener, context, activity)
+    rows = checkin_rows(activity, history)
     if rows:
         return answer_history_rows(opener, context, rows)
     found, active = fetch_json(opener, "/Dv/GetRepActiveHistory", {
