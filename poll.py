@@ -410,7 +410,7 @@ def action_result(result):
     }
 
 
-def save_state(open_board, rows, reason, can_join=False, can_leave=False, joined=False, join_result=None, leave_result=None):
+def save_state(open_board, rows, reason, can_join=False, can_leave=False, joined=False, activity=False, join_result=None, leave_result=None):
     payload = {
         "updated": int(time.time() * 1000),
         "open": open_board is True,
@@ -419,6 +419,7 @@ def save_state(open_board, rows, reason, can_join=False, can_leave=False, joined
         "canJoin": (can_join is True) if open_board else False,
         "canLeave": (can_leave is True) if open_board else False,
         "joined": (joined is True) if open_board else False,
+        "activity": (activity is True) if open_board else False,
     }
     recorded = action_result(join_result)
     if recorded:
@@ -896,9 +897,10 @@ def self_position(payload, auth_user_id="", shift_type_id="0"):
         return {
             "position": index,
             "statusId": status,
+            "activity": as_bool(row.get("IsBookMark")) or status in (43, 44),
             "rowVer": str(row.get("PosRowVerString") or "").strip(),
             "topRepId": str(neighbors[0].get("PersonId") or "0") if neighbors else "0",
-            "nextRepId": str(neighbors[1].get("PersonId") or neighbors[0].get("PersonId") or "0") if neighbors else "0",
+            "nextRepId": str((neighbors[1] if len(neighbors) > 1 else neighbors[0]).get("PersonId") or "0") if neighbors else "0",
             "upListRepCount": max(0, len(visible) - 1),
         }
     return None
@@ -1006,12 +1008,14 @@ def fetch_board_snapshot(opener, context=None):
         "isLeapFrogPresent": False,
         "upListRepCount": len(rows),
     }
+    seat = self_position(body, ctx.get("personId", ""), shift) if meta["joined"] else None
     return {
         "context": ctx,
         "rows": rows,
         "canJoin": ctx.get("canJoin") is True,
         "canLeave": ctx.get("canLeave") is True,
         "joined": meta["joined"],
+        "activity": bool(seat and seat.get("activity")),
         "isLeapFrogPresent": meta["isLeapFrogPresent"],
         "upListRepCount": meta["upListRepCount"],
         "payload": body,
@@ -1203,6 +1207,33 @@ def build_remove_payload(context, seat):
     }
 
 
+def build_clear_activity_payload(context, seat):
+    if not isinstance(context, dict) or not isinstance(seat, dict):
+        return None
+    required = ("upListConfigId", "personId", "locationId", "timeOffset")
+    if any(not str(context.get(key) or "").strip() for key in required):
+        return None
+    try:
+        position = int(seat.get("position") or 0)
+    except (TypeError, ValueError):
+        position = 0
+    device_type = str(context.get("deviceTypeId") or "2").strip() or "2"
+    return {
+        "locationId": str(context["locationId"]).strip(),
+        "upListId": str(context["upListConfigId"]).strip(),
+        "personId": str(context["personId"]).strip(),
+        "timeOffset": str(context["timeOffset"]).strip(),
+        "position": str(position),
+        "upListRepCount": str(max(0, int(seat.get("upListRepCount") or 0))),
+        "topRepId": str(seat.get("topRepId") or "0"),
+        "isJumpList": str(context.get("isJumpList") or "false").strip() or "false",
+        "isLeapFrogPresent": "true" if seat.get("isLeapFrogPresent") else "false",
+        "rowVer": str(seat.get("rowVer") or ""),
+        "isBeta": str(context.get("isBeta") or "False").strip() or "False",
+        "deviceTypeId": device_type,
+    }
+
+
 def parse_remove_result(body):
     text = (body or "").strip()
     if text.startswith('"') and text.endswith('"'):
@@ -1217,6 +1248,21 @@ def parse_remove_result(body):
             "98": "This data has been changed by someone else.",
             "99": "Getting most recent data.",
         }[code]
+    if code.lower() in ("true", "1", ""):
+        return True, ""
+    return False, sanitize_message(code)
+
+
+def parse_clear_activity_result(body):
+    text = (body or "").strip()
+    if text.startswith('"') and text.endswith('"'):
+        try:
+            text = json.loads(text)
+        except json.JSONDecodeError:
+            text = text.strip('"')
+    code = str(text).strip()
+    if code.lower() == "false":
+        return False, "This data has been changed by someone else."
     if code.lower() in ("true", "1", ""):
         return True, ""
     return False, sanitize_message(code)
@@ -1241,13 +1287,20 @@ def leave_board(opener):
     if not seat:
         return {"ok": False, "status": "unavailable", "message": ""}
     seat["isLeapFrogPresent"] = snapshot["isLeapFrogPresent"]
-    payload = build_remove_payload(context, seat)
+    if seat.get("activity"):
+        payload = build_clear_activity_payload(context, seat)
+        endpoint = "/Dv/RepRemoveOnListWithAppt"
+        interpret = parse_clear_activity_result
+    else:
+        payload = build_remove_payload(context, seat)
+        endpoint = "/Dv/RemoveRep"
+        interpret = parse_remove_result
     if not payload:
         return {"ok": False, "status": "unavailable", "message": ""}
     body = urllib.parse.urlencode(payload).encode("utf-8")
     _url, status, resp = request(
         opener,
-        ORIGIN + "/Dv/RemoveRep",
+        ORIGIN + endpoint,
         data=body,
         headers={
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -1260,7 +1313,7 @@ def leave_board(opener):
         raise ReaderError("signin")
     if status != 200:
         return {"ok": False, "status": "offline", "message": ""}
-    ok, message = parse_remove_result(resp)
+    ok, message = interpret(resp)
     if ok:
         return {"ok": True, "status": "left", "message": message}
     return {"ok": False, "status": "refused", "message": message}
@@ -1286,6 +1339,7 @@ def publish(opener, jar, join_result=None, leave_result=None):
         can_join=snapshot["canJoin"],
         can_leave=snapshot["canLeave"],
         joined=snapshot["joined"],
+        activity=snapshot["activity"],
         join_result=join_result,
         leave_result=leave_result,
     )

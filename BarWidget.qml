@@ -19,6 +19,7 @@ BarWidget {
     canJoin: false,
     canLeave: false,
     joined: false,
+    activity: false,
     join: null,
     leave: null
   })
@@ -122,6 +123,7 @@ BarWidget {
   readonly property bool canJoin: board.canJoin === true
   readonly property bool canLeave: board.canLeave === true
   readonly property bool joined: board.joined === true
+  readonly property bool activity: board.activity === true
   readonly property bool showJoin: (status === "up" || status === "empty") && (canJoin || joined)
   readonly property bool showLeave: status === "up" && (canLeave || joined)
   readonly property bool canTriggerJoin: Model.joinAllowed(board, joining)
