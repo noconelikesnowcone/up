@@ -29,6 +29,7 @@ Panel {
   readonly property bool activity: host ? host.activity === true : false
   readonly property string joinError: host ? host.joinError : ""
   readonly property string leaveError: host ? host.leaveError : ""
+  property bool leaveArmed: false
   readonly property string detail: {
     if (status === "empty") return strings.t("panel.nobody")
     if (status === "locked") return strings.t("panel.locked")
@@ -48,9 +49,23 @@ Panel {
     if (host) host.requestJoin()
   }
 
-  function requestLeave() {
-    if (host) host.requestLeave()
+  function armLeave() {
+    if (!canTriggerLeave || leaving) return
+    leaveArmed = true
   }
+
+  function confirmLeave() {
+    if (!leaveArmed || !canTriggerLeave || !host) return
+    leaveArmed = false
+    host.requestLeave()
+  }
+
+  function cancelLeave() {
+    leaveArmed = false
+  }
+
+  onOpenedChanged: if (!opened) leaveArmed = false
+  onCanTriggerLeaveChanged: if (!canTriggerLeave) leaveArmed = false
 
   function submitCode() {
     if (!host) return
@@ -81,7 +96,7 @@ Panel {
       onTextKey: function(text) {
         if (text === "m" || text === "M") root.toggleMute()
         else if (text === "j" || text === "J") root.requestJoin()
-        else if (text === "l" || text === "L") root.requestLeave()
+        else if (text === "l" || text === "L") root.armLeave()
       }
 
       ColumnLayout {
@@ -136,38 +151,11 @@ Panel {
           onClicked: root.requestJoin()
         }
 
-        Button {
-          id: leaveButton
-          Layout.fillWidth: true
-          visible: root.showLeave
-          enabled: root.canTriggerLeave
-          opacity: root.canTriggerLeave ? 1.0 : 0.6
-          bordered: true
-          iconText: root.leaving ? "\u{f0450}" : "\u{f0208}"
-          iconSpinning: root.leaving
-          text: root.leaving ? strings.t("panel.leaving") : strings.t("panel.leave")
-          tooltipText: root.activity ? strings.t("panel.leaveActivityHint") : strings.t("panel.leaveHint")
-          foreground: root.canTriggerLeave ? root.foreground : root.dim
-          fontFamily: root.fontFamily
-          fontSize: Style.font.bodySmall
-          onClicked: root.requestLeave()
-        }
-
         PlainText {
           Layout.fillWidth: true
           visible: root.joinError.length > 0
           wrapMode: Text.WordWrap
           text: root.joinError
-          color: root.urgent
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.bodySmall
-        }
-
-        PlainText {
-          Layout.fillWidth: true
-          visible: root.leaveError.length > 0
-          wrapMode: Text.WordWrap
-          text: root.leaveError
           color: root.urgent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
@@ -228,6 +216,70 @@ Panel {
                 }
               }
             }
+          }
+        }
+
+        PlainText {
+          Layout.fillWidth: true
+          visible: root.leaveError.length > 0
+          wrapMode: Text.WordWrap
+          text: root.leaveError
+          color: root.urgent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Button {
+          id: leaveButton
+          Layout.fillWidth: true
+          visible: root.showLeave && !root.leaveArmed
+          enabled: root.canTriggerLeave
+          opacity: root.canTriggerLeave ? 1.0 : 0.6
+          bordered: true
+          iconText: root.leaving ? "\u{f0450}" : "\u{f0208}"
+          iconSpinning: root.leaving
+          text: root.leaving ? strings.t("panel.leaving") : strings.t("panel.leave")
+          tooltipText: root.activity ? strings.t("panel.leaveActivityHint") : strings.t("panel.leaveHint")
+          foreground: root.canTriggerLeave ? root.foreground : root.dim
+          fontFamily: root.fontFamily
+          fontSize: Style.font.bodySmall
+          onClicked: root.armLeave()
+        }
+
+        PlainText {
+          Layout.fillWidth: true
+          visible: root.leaveArmed
+          wrapMode: Text.WordWrap
+          text: root.activity ? strings.t("panel.leaveConfirmActivity") : strings.t("panel.leaveConfirm")
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          visible: root.leaveArmed
+          spacing: Style.space(8)
+
+          Button {
+            Layout.fillWidth: true
+            bordered: true
+            text: strings.t("panel.stay")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            onClicked: root.cancelLeave()
+          }
+
+          Button {
+            Layout.fillWidth: true
+            bordered: true
+            iconText: "\u{f0208}"
+            text: strings.t("panel.leaveNow")
+            foreground: root.urgent
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            onClicked: root.confirmLeave()
           }
         }
       }
