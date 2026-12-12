@@ -40,7 +40,7 @@
   "panel.joinTimeout": "Reader did not respond. Check giaodn-up.service.",
   "panel.leave": "Leave",
   "panel.leaving": "Leaving...",
-  "panel.leaveHint": "Ask before leaving the position list as Off Shift (l)",
+  "panel.leaveHint": "Ask before closing an open record and leaving as Off Shift (l)",
   "panel.leaveActivityHint": "Ask before clearing the open activity and leaving (l)",
   "panel.leaveConfirm": "Leave the position list as Off Shift?",
   "panel.leaveConfirmActivity": "Clear the open activity and leave the position list?",
