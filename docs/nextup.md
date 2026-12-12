@@ -87,7 +87,9 @@ The success body is JSON `{"Result": true|false, "Message": "…"}`.
 
 Before that post, Join asks `GET /Dv/GetRepActiveHistory` with `upListHistoryId` 0, the same call the add button makes so a stale clicked row cannot hide this person's open record. No `PersonId` means there is nothing open, and Join posts `AddRep`.
 
-A record with a person is an open activity that `AddRep` now refuses to close unanswered. Join answers it with `POST /Dv/UpListReturn` when `GET /Dv/GetDataTreeBtns` has exactly one conversion for that status, and that conversion is an auto-return or asks no further questions. The open status is `statusId`. The conversion is `convertStatusId`. `IsValid` false means the row changed. A record on another list is followed by `POST /Dv/JumpOnListToOnList` onto this list. Two or more conversions, or one that still asks a visit type, source, manager intro, or extra question, are left for Nextup. The panel says there is an open record to answer.
+A record with a person is an open activity that `AddRep` now refuses to close unanswered. Join answers it with `POST /Dv/UpListReturn` when `GET /Dv/GetDataTreeBtns` has exactly one conversion for that status, and that conversion is an auto-return or asks no further questions. The open status is `statusId`. The conversion is `convertStatusId`. `IsValid` false means the row changed. A record on another list is followed by `POST /Dv/JumpOnListToOnList` onto this list.
+
+An open Appt/BeBack is status 12, or status 43 while the person is still on the list. Its return buttons are the appointment completion (status 12, or the older 22) and Be Back (status 23). Join posts the appointment completion, including when that button also asks a visit type or another question. Those extra answers stay blank. Be Back is used only when the tree has no appointment completion. Any other status with two or more conversions, or one that still asks a visit type, source, manager intro, or extra question, is left for Nextup. The panel says there is an open record to answer.
 
 ## Leaving as Off Shift
 

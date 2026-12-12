@@ -334,6 +334,58 @@ class PollTests(unittest.TestCase):
         self.assertEqual(choice["status"], "refused")
         self.assertIn("Walk-In", choice["message"])
 
+        appt = dict(record)
+        appt["StatusId"] = 12
+        appt["StatusName"] = "Appt/BeBack"
+        appt_tree = [{
+            "ReturnButtons": [
+                {
+                    "StatusTypeId": 3,
+                    "DisplayOrder": 2,
+                    "RemoveStatusIdArray": "12",
+                    "IsAutoReturn": 0,
+                    "IsVisitType": True,
+                    "StatusId": 23,
+                    "StatusName": "Be Back",
+                },
+                {
+                    "StatusTypeId": 3,
+                    "DisplayOrder": 1,
+                    "RemoveStatusIdArray": "12",
+                    "IsAutoReturn": 0,
+                    "IsVisitType": True,
+                    "StatusId": 12,
+                    "StatusName": "Appt/BeBack",
+                },
+            ],
+            "RemoveButtons": [{"StatusId": 12, "ReturnStatusId": 12, "OpportunityTypeId": 1}],
+        }]
+        appt_posted = []
+
+        def appt_request(_opener, url, data=None, headers=None, method=None):
+            if url.endswith("/"):
+                return url, 200, board_html
+            if "/Dv/GetDisplayViewUpListConfig" in url:
+                return url, 200, open_list
+            if "/Dv/GetPersonHoldsByListHistoryId" in url:
+                return url, 200, json.dumps({"IsOnHold": False})
+            if "/Dv/GetRepActiveHistory" in url:
+                return url, 200, json.dumps(appt)
+            if "/Dv/GetDataTreeBtns" in url:
+                return url, 200, json.dumps(appt_tree)
+            if url.endswith("/Dv/UpListReturn"):
+                appt_posted.append(dict(poll.urllib.parse.parse_qsl(data.decode("utf-8"), keep_blank_values=True)))
+                return url, 200, json.dumps({"IsValid": True})
+            raise AssertionError("Unexpected URL: " + url)
+
+        with mock.patch.object(poll, "request", side_effect=appt_request):
+            appt_result = poll.join_board(object())
+        self.assertEqual(appt_result, {"ok": True, "status": "joined", "message": ""})
+        self.assertEqual(appt_posted[0]["statusId"], "12")
+        self.assertEqual(appt_posted[0]["convertStatusId"], "12")
+        self.assertEqual(appt_posted[0]["convertsName"], "Appt/BeBack")
+        self.assertEqual(appt_posted[0]["opportunityTypeId"], "1")
+
     def test_join_request_file_round_trip_and_state_join_field(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["XDG_STATE_HOME"] = tmp

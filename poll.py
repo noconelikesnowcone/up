@@ -1191,6 +1191,16 @@ def conversion_needs_questions(button):
     return False
 
 
+def appt_beback_answer(matches, wanted):
+    if wanted != 12:
+        return None
+    for complete_id in (12, 23):
+        for button in matches:
+            if collapsed_status(button.get("StatusId")) == complete_id:
+                return button
+    return None
+
+
 def return_filter_status(status):
     if status == 43:
         return 12
@@ -1221,10 +1231,19 @@ def choose_return_answer(record, tree):
         listed = button.get("RemoveStatusIdArray")
         if id_list_contains(wanted, listed) or id_list_contains(status, listed):
             matches.append(button)
-    if len(matches) != 1:
-        return None
-    chosen = matches[0]
-    if not as_bool(chosen.get("IsAutoReturn")) and conversion_needs_questions(chosen):
+    def display_order(button):
+        try:
+            return int(button.get("DisplayOrder") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    matches.sort(key=display_order)
+    chosen = None
+    if len(matches) == 1 and (as_bool(matches[0].get("IsAutoReturn")) or not conversion_needs_questions(matches[0])):
+        chosen = matches[0]
+    if chosen is None:
+        chosen = appt_beback_answer(matches, wanted)
+    if chosen is None:
         return None
     try:
         convert_id = int(chosen.get("StatusId") or 0)
