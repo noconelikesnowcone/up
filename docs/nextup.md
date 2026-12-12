@@ -83,7 +83,11 @@ When the page has `txbAddDeviceKey`, that key replaces `DeviceKey` and the post 
 
 Before the post, `GET /Dv/GetPersonHoldsByListHistoryId?personId=…&listHistoryId=0` is checked. `IsOnHold`, `IsCrmLock`, or `IsFinanceLock` blocks the add. A person already on the visible position list is left alone.
 
-The success body is JSON `{"Result": true|false, "Message": "…"}`. This release does not look for an open activity before adding. Nextup can refuse the post when one exists. The message from the server is shown in the panel.
+The success body is JSON `{"Result": true|false, "Message": "…"}`.
+
+Before that post, Join asks `GET /Dv/GetRepActiveHistory` with `upListHistoryId` 0, the same call the add button makes so a stale clicked row cannot hide this person's open record. No `PersonId` means there is nothing open, and Join posts `AddRep`.
+
+A record with a person is an open activity that `AddRep` now refuses to close unanswered. Join answers it with `POST /Dv/UpListReturn` when `GET /Dv/GetDataTreeBtns` has exactly one conversion for that status, and that conversion is an auto-return or asks no further questions. The open status is `statusId`. The conversion is `convertStatusId`. `IsValid` false means the row changed. A record on another list is followed by `POST /Dv/JumpOnListToOnList` onto this list. Two or more conversions, or one that still asks a visit type, source, manager intro, or extra question, are left for Nextup. The panel says there is an open record to answer.
 
 ## Leaving as Off Shift
 

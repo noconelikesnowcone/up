@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 ORIGIN = "https://login.thenextup.com"
 HOST = "login.thenextup.com"
@@ -850,6 +851,7 @@ def find_board(opener, landed=""):
 
 OFF_SHIFT_STATUS = 15
 OFF_SHIFT_NAME = "Off Shift"
+LEGACY_CONVERSION_ID = {21: 11, 22: 12, 24: 13, 25: 14, 26: 15}
 
 
 def self_position(payload, auth_user_id="", shift_type_id="0"):
@@ -1112,6 +1114,304 @@ def parse_add_rep_result(body):
     return ok, "" if ok else sanitize_message(body)
 
 
+def collapsed_status(value):
+    try:
+        status = int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+    return LEGACY_CONVERSION_ID.get(status, status)
+
+
+def id_list_contains(status_id, raw):
+    if isinstance(raw, list):
+        parts = raw
+    else:
+        text = str(raw or "").strip()
+        if not text:
+            return False
+        parts = text.split(",")
+    wanted = collapsed_status(status_id)
+    for part in parts:
+        if collapsed_status(part) == wanted and wanted != 0:
+            return True
+    return False
+
+
+def fetch_json(opener, path, query):
+    _url, status, body = request(
+        opener,
+        ORIGIN + path + "?" + urllib.parse.urlencode(query),
+        headers={
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "X-Requested-With": "XMLHttpRequest",
+        },
+    )
+    if still_login(body):
+        raise ReaderError("signin")
+    if status != 200:
+        return False, None
+    try:
+        return True, parse_json_payload(body)
+    except (ValueError, json.JSONDecodeError):
+        return False, None
+
+
+def open_record(data):
+    if not isinstance(data, dict):
+        return None
+    try:
+        person = int(data.get("PersonId") or 0)
+    except (TypeError, ValueError):
+        return None
+    if person <= 0:
+        return None
+    return data
+
+
+def tree_payload(data):
+    if isinstance(data, list):
+        data = data[0] if data else None
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def conversion_needs_questions(button):
+    if as_bool(button.get("IsVisitType")) or as_bool(button.get("IsMgrIntro")) or as_bool(button.get("IsSchedOppShown")):
+        return True
+    try:
+        source = int(button.get("SourceId") or 0)
+    except (TypeError, ValueError):
+        source = 0
+    if source > 0:
+        return True
+    for key in ("IsAdditionalQuestion1", "IsAdditionalQuestion2", "IsAdditionalQuestion3", "IsAdditionalQuestion4"):
+        if as_bool(button.get(key)):
+            return True
+    return False
+
+
+def return_filter_status(status):
+    if status == 43:
+        return 12
+    if status == 44:
+        return 13
+    return status
+
+
+def choose_return_answer(record, tree):
+    payload = tree_payload(tree)
+    if not payload or not isinstance(record, dict):
+        return None
+    try:
+        status = int(record.get("StatusId") or 0)
+    except (TypeError, ValueError):
+        status = 0
+    wanted = return_filter_status(collapsed_status(status))
+    matches = []
+    for button in payload.get("ReturnButtons") or []:
+        if not isinstance(button, dict):
+            continue
+        try:
+            kind = int(button.get("StatusTypeId") or 0)
+        except (TypeError, ValueError):
+            kind = 0
+        if kind != 3 or as_bool(button.get("IsGraceBottom")):
+            continue
+        listed = button.get("RemoveStatusIdArray")
+        if id_list_contains(wanted, listed) or id_list_contains(status, listed):
+            matches.append(button)
+    if len(matches) != 1:
+        return None
+    chosen = matches[0]
+    if not as_bool(chosen.get("IsAutoReturn")) and conversion_needs_questions(chosen):
+        return None
+    try:
+        convert_id = int(chosen.get("StatusId") or 0)
+    except (TypeError, ValueError):
+        convert_id = 0
+    if convert_id <= 0:
+        return None
+    opportunity = "0"
+    for button in payload.get("RemoveButtons") or []:
+        if not isinstance(button, dict):
+            continue
+        if collapsed_status(button.get("ReturnStatusId")) == collapsed_status(convert_id):
+            opportunity = str(button.get("OpportunityTypeId") or "0").strip() or "0"
+            break
+    return {
+        "statusId": str(convert_id),
+        "statusName": str(chosen.get("StatusName") or "").strip(),
+        "opportunityTypeId": opportunity,
+    }
+
+
+def open_record_label(record):
+    name = str(record.get("StatusName") or "").strip()
+    if "| " in name:
+        name = name.split("| ", 1)[1].strip()
+    return sanitize_message(name, limit=40)
+
+
+def record_is_today(raw, time_offset):
+    text = str(raw or "")
+    month = day = year = None
+    slash = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)
+    dashed = re.search(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if slash:
+        month, day, year = int(slash.group(1)), int(slash.group(2)), int(slash.group(3))
+    elif dashed:
+        year, month, day = int(dashed.group(1)), int(dashed.group(2)), int(dashed.group(3))
+    else:
+        return True
+    try:
+        hours = int(str(time_offset or "0").strip() or "0")
+    except ValueError:
+        hours = 0
+    now = datetime.now(timezone.utc) + timedelta(hours=hours)
+    return (now.year, now.month, now.day) == (year, month, day)
+
+
+def build_return_payload(context, snapshot, record, answer):
+    auth_name = str(context.get("authName") or "").strip()
+    if not auth_name and str(context.get("deviceTypeId") or "") == "1":
+        auth_name = "Kiosk"
+    record_list = str(record.get("UpListId") or context.get("upListConfigId") or "").strip()
+    current_list = str(context.get("upListConfigId") or "").strip()
+    jumping = bool(record_list and current_list and record_list != current_list)
+    history = str(record.get("UpListHistoryId") or record.get("ListHistoryId") or "0").strip() or "0"
+    turn_from = str(record.get("TurnFromId") or "0").strip() or "0"
+    try:
+        turn_from_id = int(turn_from)
+    except ValueError:
+        turn_from_id = 0
+    return {
+        "locationId": str(context.get("locationId") or "").strip(),
+        "upListId": record_list,
+        "upListIdentity": str(record.get("UpListIdentity") or "0").strip() or "0",
+        "personId": str(context.get("personId") or "").strip(),
+        "serviceTypeCategoryId": str(record.get("ServiceTypeCategoryId") or context.get("serviceTypeCategoryId") or "").strip(),
+        "friendlyName": auth_name,
+        "convertStatusId": answer["statusId"],
+        "convertsName": answer["statusName"],
+        "statusId": str(record.get("StatusId") or "").strip(),
+        "statusName": str(record.get("StatusName") or "").strip(),
+        "source": "",
+        "securityId": "0",
+        "customReturn": "",
+        "updatedBy": auth_name,
+        "isOriginalPosition": "false",
+        "isBottomPosition": "false",
+        "timeOffset": str(context.get("timeOffset") or "").strip(),
+        "turnToId": turn_from if turn_from_id > 0 else "0",
+        "turnToName": str(record.get("TurnFromName") or "") if turn_from_id > 0 else "",
+        "turnFromId": turn_from,
+        "turnFromName": str(record.get("TurnFromName") or ""),
+        "turnToManagerId": str(record.get("TurnToManagerId") or "0").strip() or "0",
+        "turnToManagerName": str(record.get("TurnToManagerName") or ""),
+        "anotherRepId": "0",
+        "anotherRepName": "",
+        "isEarlyReturn": "false",
+        "isEveryUpAndUp": "false",
+        "sourceId": "0",
+        "prMin": "0",
+        "prSec": "0",
+        "manufacturerId": "0",
+        "manufacturerName": "",
+        "graceMin": str(context.get("graceTop") or "0"),
+        "upListRepCount": str(max(0, int(snapshot.get("upListRepCount") or 0))),
+        "jumpFromListId": current_list if jumping else "0",
+        "upListHistoryId": history,
+        "currentUserId": str(context.get("personId") or "").strip(),
+        "opportunityTypeId": answer["opportunityTypeId"],
+        "deviceTypeId": str(context.get("deviceTypeId") or "2").strip() or "2",
+        "locGroupId": str(context.get("locGroupId") or "0").strip() or "0",
+        "rowVer": str(record.get("RowVerString") or ""),
+        "isBeta": str(context.get("isBeta") or "False").strip() or "False",
+        "dynQ1": "",
+        "dynQ2": "",
+        "dynQ3": "",
+        "dynQ4": "",
+        "isJumpList": str(context.get("isJumpList") or "false").strip() or "false",
+        "isFinanceList": "false",
+        "isFinanceLink": str(context.get("isFinanceLink") or "false").strip() or "false",
+        "isLeapFrogPresent": "true" if snapshot.get("isLeapFrogPresent") else "false",
+        "scheduleEventId": "0",
+        "convertToAnotherId": "41",
+        "convertToAnotherName": "On List",
+        "advFinTypeId": str(context.get("advFinTypeId") or "0").strip() or "0",
+        "isGuestWaitQueue": str(context.get("isGuestWaitQueue") or "false").strip() or "false",
+        "isPaga": str(context.get("isPaga") or "false").strip() or "false",
+        "isToday": "true" if record_is_today(record.get("StatusDateLocal"), context.get("timeOffset")) else "false",
+        "isFinancePause": str(context.get("isFinancePause") or "false").strip() or "false",
+    }, jumping
+
+
+def post_form(opener, path, payload):
+    body = urllib.parse.urlencode(payload).encode("utf-8")
+    return request(
+        opener,
+        ORIGIN + path,
+        data=body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "X-Requested-With": "XMLHttpRequest",
+        },
+        method="POST",
+    )
+
+
+def answer_open_record(opener, context, snapshot, record):
+    found, tree = fetch_json(opener, "/Dv/GetDataTreeBtns", {
+        "listId": context.get("upListConfigId") or "",
+        "deviceTypeId": context.get("deviceTypeId") or "2",
+        "isShowNonOpp": (context.get("query") or {}).get("isShowNonOpp") or "false",
+    })
+    if not found:
+        return {"ok": False, "status": "offline", "message": ""}
+    answer = choose_return_answer(record, tree)
+    if not answer:
+        label = open_record_label(record)
+        message = "You have an open " + label + " to answer on Nextup." if label else "You have an open record to answer on Nextup."
+        return {"ok": False, "status": "refused", "message": message}
+    payload, jumping = build_return_payload(context, snapshot, record, answer)
+    _url, status, resp = post_form(opener, "/Dv/UpListReturn", payload)
+    if still_login(resp):
+        raise ReaderError("signin")
+    if status != 200:
+        return {"ok": False, "status": "offline", "message": ""}
+    try:
+        data = parse_json_payload(resp)
+    except (ValueError, json.JSONDecodeError):
+        return {"ok": False, "status": "refused", "message": sanitize_message(resp)}
+    if data == 500 or data == "500":
+        return {"ok": False, "status": "offline", "message": ""}
+    if not (isinstance(data, dict) and as_bool(data.get("IsValid"))):
+        message = sanitize_message(data.get("Message") or "") if isinstance(data, dict) else ""
+        return {"ok": False, "status": "refused", "message": message or "This data has been changed by someone else."}
+    if not jumping:
+        return {"ok": True, "status": "joined", "message": ""}
+    jump = {
+        "serviceTypeCategoryId": str(context.get("serviceTypeCategoryId") or "").strip(),
+        "personId": str(context.get("personId") or "").strip(),
+        "listIdFrom": str(record.get("UpListId") or "").strip(),
+        "listIdTo": str(context.get("upListConfigId") or "").strip(),
+        "friendlyName": str(context.get("authName") or "").strip(),
+        "updatedBy": str(context.get("authName") or "").strip(),
+        "locationId": str(context.get("locationId") or "").strip(),
+        "timeOffset": str(context.get("timeOffset") or "").strip(),
+        "deviceTypeId": str(context.get("deviceTypeId") or "2").strip() or "2",
+        "advFinTypeId": str(context.get("advFinTypeId") or "0").strip() or "0",
+    }
+    _url, jump_status, jump_body = post_form(opener, "/Dv/JumpOnListToOnList", jump)
+    if still_login(jump_body):
+        raise ReaderError("signin")
+    if jump_status != 200 or str(jump_body or "").strip().strip('"').lower() == "false":
+        return {"ok": False, "status": "refused", "message": "This data has been changed by someone else."}
+    return {"ok": True, "status": "joined", "message": ""}
+
+
 def join_board(opener):
     context = find_board_context(opener)
     if not context:
@@ -1133,6 +1433,20 @@ def join_board(opener):
     hold = check_holds(opener, context["personId"])
     if hold:
         return {"ok": False, "status": "hold", "message": hold}
+    found, active = fetch_json(opener, "/Dv/GetRepActiveHistory", {
+        "locationId": context.get("locationId") or "",
+        "serviceTypeCategoryId": context.get("serviceTypeCategoryId") or "",
+        "upListConfigId": context.get("upListConfigId") or "",
+        "personId": context.get("personId") or "",
+        "timeOffset": context.get("timeOffset") or "",
+        "upListHistoryId": "0",
+        "cache": "false",
+    })
+    if not found:
+        return {"ok": False, "status": "offline", "message": ""}
+    record = open_record(active)
+    if record:
+        return answer_open_record(opener, context, snapshot, record)
     body = urllib.parse.urlencode(payload).encode("utf-8")
     _url, status, resp = request(
         opener,
